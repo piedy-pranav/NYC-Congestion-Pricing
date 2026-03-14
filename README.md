@@ -85,7 +85,7 @@ https://console.cloud.google.com/logs/query?project=msba405-nyc-mobility
 ```
 Or open the Airflow UI:
 ```
-http://136.109.4.130:8080
+http://8.229.177.202:8080
 ```
 Login: `admin` / `admin123`
 
