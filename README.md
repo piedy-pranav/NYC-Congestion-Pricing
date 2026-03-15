@@ -19,7 +19,6 @@
 10. [Data Sources](#data-sources)
 11. [Known Limitations](#known-limitations)
 12. [Future Scope](#future-scope)
-13. [Team](#team)
 
 ---
 
