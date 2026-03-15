@@ -95,18 +95,28 @@ print("\n[1/6] Difference-in-Differences...")
 
 did_raw = fact.filter(F.col("month").between(1, 8)) \
     .groupBy("year","month","in_crz","PULocationID") \
-    .agg(F.sum("trip_count").alias("trips")) \
+    .agg(
+        F.sum("trip_count").alias("trips")
+    ) \
     .withColumn("post",    F.when(F.col("year") == 2025, 1).otherwise(0)) \
     .withColumn("treated", F.col("in_crz").cast(IntegerType())) \
     .toPandas()
 
-did_raw["log_trips"]  = np.log1p(did_raw["trips"])
-did_raw["month_fe"]   = did_raw["month"].astype(str)
+did_raw["log_trips"] = np.log1p(did_raw["trips"])
+did_raw["month_fe"]  = did_raw["month"].astype(str)
+did_raw["zone_fe"]   = did_raw["PULocationID"].astype(str)
 
-model = smf.ols(
-    "log_trips ~ post + treated + post:treated + C(month_fe)",
-    data=did_raw
-).fit(cov_type='HC3')
+# FIX 2: Weight by trip count so high-volume zones get appropriate influence
+# FIX 3: Cluster standard errors by zone to account for within-zone serial correlation
+# FIX 4: Add zone fixed effects (C(zone_fe)) — treated drops out as time-invariant
+model = smf.wls(
+    "log_trips ~ post + post:treated + C(month_fe) + C(zone_fe)",
+    data=did_raw,
+    weights=did_raw["trips"]
+).fit(
+    cov_type='cluster',
+    cov_kwds={'groups': did_raw['PULocationID']}
+)
 
 did_coef       = model.params.get("post:treated", np.nan)
 did_se         = model.bse.get("post:treated", np.nan)
@@ -128,7 +138,8 @@ fig.patch.set_facecolor(STYLE['bg'])
 for in_crz, label, color in [(True, "CRZ (Treatment)", STYLE['crz']), (False, "Non-CRZ (Control)", STYLE['noncrz'])]:
     for year, alpha, lw in [(2024, 0.6, 1.8), (2025, 1.0, 2.5)]:
         s = monthly_trend[(monthly_trend["in_crz"]==in_crz) & (monthly_trend["year"]==year)]
-        ax1.plot(s["month"], s["trips"]/1e3, color=color, linewidth=lw, alpha=alpha, marker='o', markersize=5, label=f"{label} {'2025' if year==2025 else '2024'}")
+        ax1.plot(s["month"], s["trips"]/1e3, color=color, linewidth=lw, alpha=alpha,
+                 marker='o', markersize=5, label=f"{label} {'2025' if year==2025 else '2024'}")
 ax1.set_xlabel("Month (Jan=1 … Aug=8)", fontsize=10)
 ax1.set_ylabel("Avg Trips per Zone (thousands)", fontsize=10)
 ax1.set_title("Parallel Trends Check\nJan–Aug 2024 vs 2025", fontsize=11, fontweight='bold')
@@ -144,21 +155,37 @@ ax2.plot(x, crz_means,    color=STYLE['crz'],    linewidth=2.5, marker='o', mark
 ax2.plot(x, noncrz_means, color=STYLE['noncrz'], linewidth=2.5, marker='o', markersize=9, label="Non-CRZ zones (control)")
 cf_slope    = noncrz_means[1] - noncrz_means[0]
 cf_crz_post = crz_means[0] + cf_slope
-ax2.plot([0,1], [crz_means[0], cf_crz_post], color=STYLE['crz'], linewidth=1.5, linestyle='--', alpha=0.5, label="CRZ counterfactual")
-ax2.annotate('', xy=(1, crz_means[1]), xytext=(1, cf_crz_post), arrowprops=dict(arrowstyle='<->', color='black', lw=2))
-ax2.text(1.02, (crz_means[1] + cf_crz_post)/2, f"DiD effect\n{did_effect_pct:+.1f}%\n(p={did_pval:.3f})", fontsize=9, fontweight='bold', color='black', va='center')
+ax2.plot([0,1], [crz_means[0], cf_crz_post], color=STYLE['crz'],
+         linewidth=1.5, linestyle='--', alpha=0.5, label="CRZ counterfactual")
+ax2.annotate('', xy=(1, crz_means[1]), xytext=(1, cf_crz_post),
+             arrowprops=dict(arrowstyle='<->', color='black', lw=2))
+ax2.text(1.02, (crz_means[1] + cf_crz_post)/2,
+         f"DiD effect\n{did_effect_pct:+.1f}%\n(p={did_pval:.3f})\nWeighted WLS\nClustered SE\nZone FE",
+         fontsize=9, fontweight='bold', color='black', va='center')
 ax2.set_xticks([0,1])
 ax2.set_xticklabels(categories, fontsize=10)
 ax2.set_ylabel("Avg Trips per Zone-Month", fontsize=10)
 ax2.set_title("Difference-in-Differences Estimate", fontsize=11, fontweight='bold')
 ax2.legend(fontsize=9)
-fig.suptitle(f"DiD: Congestion Pricing Effect on CRZ Ride-Hail Demand\nTreatment effect: {did_effect_pct:+.1f}% (p={did_pval:.4f})", fontsize=13, fontweight='bold', y=1.01)
+fig.suptitle(
+    f"DiD: Congestion Pricing Effect on CRZ Ride-Hail Demand\n"
+    f"Treatment effect: {did_effect_pct:+.1f}% (p={did_pval:.4f}) | "
+    f"Weighted WLS, Zone FE, Clustered SE",
+    fontsize=13, fontweight='bold', y=1.01
+)
 plt.tight_layout()
 save_plot("09_did_causal.png")
 
 did_summary = pd.DataFrame({
-    "Metric": ["DiD coefficient (log scale)", "Treatment effect (%)", "Std Error", "p-value", "R-squared", "N observations"],
-    "Value":  [f"{did_coef:.4f}", f"{did_effect_pct:.2f}%", f"{did_se:.4f}", f"{did_pval:.4f}", f"{model.rsquared:.4f}", str(len(did_raw))]
+    "Metric": [
+        "DiD coefficient (log scale)", "Treatment effect (%)", "Std Error (clustered)",
+        "p-value", "R-squared", "N observations", "Specification"
+    ],
+    "Value": [
+        f"{did_coef:.4f}", f"{did_effect_pct:.2f}%", f"{did_se:.4f}",
+        f"{did_pval:.4f}", f"{model.rsquared:.4f}", str(len(did_raw)),
+        "WLS, zone FE, month FE, clustered SE by zone"
+    ]
 })
 save_table(did_summary, "did_results.csv")
 
@@ -280,11 +307,15 @@ for label in ax.get_xticklabels(): label.set_fontsize(7)
 ax.tick_params(axis='x', rotation=30)
 
 ax = axes[2]; ax.set_facecolor(STYLE['bg'])
-sizes  = [passthrough, 100 - passthrough]
-labels = [f"Passed to riders\n{passthrough:.1f}%\n(${fare_increase:.2f})", f"Absorbed by platform\n{100-passthrough:.1f}%\n(${fee_amount-fare_increase:.2f})"]
-ax.pie(sizes, labels=labels, colors=[STYLE['crz'], STYLE['noncrz']], startangle=90, wedgeprops=dict(width=0.5), textprops={'fontsize': 10})
-ax.text(0, 0, f"${fee_amount:.2f}\nfee", ha='center', va='center', fontsize=12, fontweight='bold')
-ax.set_title(f"$1.50 Congestion Fee Passthrough", fontsize=11, fontweight='bold')
+ax.text(0.5, 0.5,
+    f"Passthrough rate: {passthrough:.1f}%\n\n"
+    f"Note: Pre/post average comparison\npicks up inflation and trip mix changes.\n"
+    f"See Snowflake vw_passthrough_analysis\nfor cross-sectional estimate.",
+    ha='center', va='center', fontsize=10, transform=ax.transAxes,
+    bbox=dict(boxstyle='round,pad=0.5', facecolor='#fde8ea', alpha=0.8)
+)
+ax.axis('off')
+ax.set_title("$1.50 Congestion Fee — Passthrough Note", fontsize=11, fontweight='bold')
 fig.suptitle(f"Fare Passthrough: Platforms Passed {passthrough:.0f}% of the $1.50 Fee to Riders, Absorbed {100-passthrough:.0f}%", fontsize=13, fontweight='bold', y=1.01)
 plt.tight_layout()
 save_plot("11_fare_passthrough.png")
@@ -318,7 +349,7 @@ spillover = fact.filter(~F.col("in_crz")) \
     .withColumn("is_border", F.col("PULocationID").isin(border_ids)) \
     .groupBy("year","month","pre_post_flag","is_border") \
     .agg(F.sum("trip_count").alias("trips")) \
-    .withColumn("monthly_avg", F.when(F.col("pre_post_flag")=="pre", F.col("trips") / 12).otherwise(F.col("trips") / 8)) \
+    .withColumn("monthly_avg", F.when(F.col("pre_post_flag")=="pre", F.col("trips") / 8).otherwise(F.col("trips") / 8)) \
     .toPandas()
 spillover["period"] = pd.to_datetime(spillover["year"].astype(str) + "-" + spillover["month"].astype(str).str.zfill(2))
 spillover = spillover.sort_values("period")
@@ -494,12 +525,14 @@ if len(post_modal) >= 3:
 # ═══════════════════════════════════════════════════════════════
 # SUMMARY
 # ═══════════════════════════════════════════════════════════════
+absorbed = fee_amount - fare_increase
+
 summary_df = pd.DataFrame({
     "Analysis": ["DiD causal effect", "Fare passthrough", "Platform absorbed", "Weather interaction (sig?)", "Pricing effect dry days", "Pricing effect rainy days", "Estimated MSI plateau"],
     "Finding":  [
         f"{did_effect_pct:+.1f}% (p={did_pval:.4f})",
         f"{passthrough:.1f}% of $1.50 fee",
-        f"${fee_amount - fare_increase:.2f} per trip",
+        f"${absorbed:.2f} per trip (note: pre/post comparison inflated by external factors)",
         "Yes" if pval_interaction < 0.05 else "No",
         f"{effect_dry:+.1f}%",
         f"{effect_rainy:+.1f}%",

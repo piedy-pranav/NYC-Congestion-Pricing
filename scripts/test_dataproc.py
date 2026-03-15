@@ -21,9 +21,9 @@ spark = SparkSession.builder \
 spark.sparkContext.setLogLevel("ERROR")
 
 # ── GCS PATHS ──────────────────────────────────────────────────
-BUCKET       = "gs://msba405-nyc-mobility-data"
-RAW          = f"{BUCKET}/raw"
-PROCESSED    = f"{BUCKET}/processed"
+BUCKET    = "gs://msba405-nyc-mobility-data"
+RAW       = f"{BUCKET}/raw"
+PROCESSED = f"{BUCKET}/processed"
 
 print("=" * 60)
 print("PIPELINE START")
@@ -38,15 +38,15 @@ CRZ_ZONES = [
     237,238,239,243,244,246,249,261,262
 ]
 
+# SEASONALITY FIX: Cap both years at Jan–Aug for apples-to-apples comparison
 HVFHV_MONTHS = (
-    [(2024, m) for m in range(1, 13)] +
+    [(2024, m) for m in range(1, 9)] +
     [(2025, m) for m in range(1, 9)]
 )
 
 # ── STEP 1: BUILD MTA-TO-ZONE CROSSWALK ───────────────────────
-print("\n[1/5] Building MTA station-to-zone crosswalk...")
+print("\n[1/4] Building MTA station-to-zone crosswalk...")
 
-# Copy shapefile from GCS to local tmp for geopandas
 import subprocess
 os.makedirs("/tmp/taxi_zones", exist_ok=True)
 subprocess.run([
@@ -57,17 +57,20 @@ subprocess.run([
 
 zones_gdf = gpd.read_file("/tmp/taxi_zones/taxi_zones.shp").to_crs("EPSG:4326")
 
-mta_sample = pd.read_csv(
-    f"/tmp/mta_sample.csv" if os.path.exists("/tmp/mta_sample.csv") else
-    spark.read.csv(f"{RAW}/mta/mta_subway_hourly_2024.csv", header=True)
-    .limit(500000).toPandas()
-    .to_csv("/tmp/mta_sample.csv", index=False) or "/tmp/mta_sample.csv",
-    usecols=["station_complex_id","station_complex","latitude","longitude"]
-)
+# FIX: Read all unique stations from full file — no limit
+mta_stations = spark.read.csv(
+    f"{RAW}/mta/mta_subway_hourly_2024.csv", header=True
+).select(
+    "station_complex_id", "station_complex", "latitude", "longitude"
+).dropDuplicates(["station_complex_id"]).toPandas()
 
-stations = mta_sample.drop_duplicates(subset="station_complex_id").dropna()
-geometry = [Point(xy) for xy in zip(stations["longitude"], stations["latitude"])]
-stations_gdf = gpd.GeoDataFrame(stations, geometry=geometry, crs="EPSG:4326")
+mta_stations = mta_stations.dropna(subset=["latitude", "longitude", "station_complex_id"])
+mta_stations["latitude"]  = pd.to_numeric(mta_stations["latitude"],  errors="coerce")
+mta_stations["longitude"] = pd.to_numeric(mta_stations["longitude"], errors="coerce")
+mta_stations = mta_stations.dropna(subset=["latitude", "longitude"])
+
+geometry = [Point(xy) for xy in zip(mta_stations["longitude"], mta_stations["latitude"])]
+stations_gdf = gpd.GeoDataFrame(mta_stations, geometry=geometry, crs="EPSG:4326")
 
 joined = gpd.sjoin(
     stations_gdf,
@@ -90,7 +93,7 @@ crosswalk_broadcast = F.broadcast(crosswalk_spark)
 print(f"    Crosswalk: {len(crosswalk)} stations mapped to zones")
 
 # ── STEP 2: PROCESS HVFHV MONTH BY MONTH ──────────────────────
-print("\n[2/5] Processing HVFHV month by month...")
+print("\n[2/4] Processing HVFHV month by month (Jan–Aug only)...")
 
 hvfhv_agg_parts = []
 
@@ -111,17 +114,24 @@ for year, month in HVFHV_MONTHS:
     )
 
     agg = df \
-        .withColumn("date",         F.to_date("pickup_datetime")) \
-        .withColumn("hour",         F.hour("pickup_datetime").cast(IntegerType())) \
-        .withColumn("month",        F.month("pickup_datetime").cast(IntegerType())) \
-        .withColumn("year",         F.year("pickup_datetime").cast(IntegerType())) \
-        .withColumn("day_of_week",  F.dayofweek("pickup_datetime").cast(IntegerType())) \
-        .withColumn("is_rush_hour", F.col("hour").isin([7,8,9,17,18,19])) \
+        .withColumn("date",        F.to_date("pickup_datetime")) \
+        .withColumn("hour",        F.hour("pickup_datetime").cast(IntegerType())) \
+        .withColumn("month",       F.month("pickup_datetime").cast(IntegerType())) \
+        .withColumn("year",        F.year("pickup_datetime").cast(IntegerType())) \
+        .withColumn("day_of_week", F.dayofweek("pickup_datetime").cast(IntegerType())) \
         .withColumn("pre_post_flag",
             F.when(F.col("pickup_datetime") >= F.lit("2025-01-05"), "post")
              .otherwise("pre")
         ) \
-        .withColumn("in_crz", F.col("PULocationID").isin(CRZ_ZONES)) \
+        .withColumn("is_rush_hour",
+            # RUSH HOUR FIX: Weekdays only (day_of_week 1=Sun, 7=Sat)
+            F.col("hour").isin([7,8,9,17,18,19]) &
+            ~F.col("day_of_week").isin([1, 7])
+        ) \
+        .withColumn("in_crz",
+            # IN_CRZ FIX: Pickup OR dropoff in CRZ
+            F.col("PULocationID").isin(CRZ_ZONES) | F.col("DOLocationID").isin(CRZ_ZONES)
+        ) \
         .groupBy(
             "date","hour","month","year","day_of_week",
             "is_rush_hour","pre_post_flag","in_crz","PULocationID"
@@ -133,8 +143,9 @@ for year, month in HVFHV_MONTHS:
             F.avg("trip_time").alias("avg_trip_time_sec"),
             F.avg("congestion_surcharge").alias("avg_congestion_surcharge"),
             F.avg("cbd_congestion_fee").alias("avg_cbd_congestion_fee"),
-            F.sum((F.col("hvfhs_license_num") == "HV0005").cast(IntegerType())).alias("uber_trips"),
-            F.sum((F.col("hvfhs_license_num") == "HV0003").cast(IntegerType())).alias("lyft_trips")
+            # UBER/LYFT FIX: HV0003=Uber, HV0005=Lyft
+            F.sum((F.col("hvfhs_license_num") == "HV0003").cast(IntegerType())).alias("uber_trips"),
+            F.sum((F.col("hvfhs_license_num") == "HV0005").cast(IntegerType())).alias("lyft_trips")
         )
 
     agg.write.mode("overwrite").parquet(out_path)
@@ -147,7 +158,7 @@ hvfhv_agg.write.mode("overwrite").parquet(f"{PROCESSED}/hvfhv_agg_full")
 print(f"    HVFHV aggregated rows: {hvfhv_agg.count():,}")
 
 # ── STEP 3: PROCESS MTA ───────────────────────────────────────
-print("\n[3/5] Processing MTA ridership...")
+print("\n[3/4] Processing MTA ridership...")
 
 mta_frames = []
 for year, fname in [(2024, "mta_subway_hourly_2024.csv"),
@@ -156,6 +167,9 @@ for year, fname in [(2024, "mta_subway_hourly_2024.csv"),
     df = spark.read.csv(f"{RAW}/mta/{fname}", header=True, inferSchema=True)
     df = df.filter(F.col("transit_mode") == "subway")
 
+    # SEASONALITY FIX: Cap MTA at Aug for both years
+    if year == 2024:
+        df = df.filter(F.col("transit_timestamp") < F.lit("2024-09-01"))
     if year == 2025:
         df = df.filter(F.col("transit_timestamp") < F.lit("2025-09-01"))
 
@@ -187,12 +201,12 @@ mta_agg.write.mode("overwrite").parquet(f"{PROCESSED}/mta_agg_full")
 print(f"    MTA aggregated rows: {mta_agg.count():,}")
 
 # ── STEP 4: PROCESS NOAA ──────────────────────────────────────
-print("\n[4/5] Processing NOAA weather...")
+print("\n[4/4] Processing NOAA weather...")
 
 noaa_files = [
-    f"{RAW}/noaa/lga_2024.csv",      f"{RAW}/noaa/lga_2025.csv",
-    f"{RAW}/noaa/jfk_2024.csv",      f"{RAW}/noaa/jfk_2025.csv",
-    f"{RAW}/noaa/centralpark_2024.csv", f"{RAW}/noaa/centralpark_2025.csv",
+    f"{RAW}/noaa/lga_2024.csv",           f"{RAW}/noaa/lga_2025.csv",
+    f"{RAW}/noaa/jfk_2024.csv",           f"{RAW}/noaa/jfk_2025.csv",
+    f"{RAW}/noaa/centralpark_2024.csv",   f"{RAW}/noaa/centralpark_2025.csv",
 ]
 
 noaa_dfs = []
@@ -205,6 +219,8 @@ for gcs_path in noaa_files:
     ], low_memory=False)
     df["DATE"] = pd.to_datetime(df["DATE"], errors="coerce")
     df = df.dropna(subset=["DATE"])
+    # SEASONALITY FIX: Cap NOAA at Aug for both years
+    df = df[df["DATE"].dt.month <= 8]
     df["HourlyPrecipitation"] = pd.to_numeric(
         df["HourlyPrecipitation"].replace("T", "0.001"), errors="coerce"
     ).fillna(0)
@@ -216,9 +232,9 @@ for gcs_path in noaa_files:
 
 noaa_all = pd.concat(noaa_dfs, ignore_index=True)
 noaa_hourly = noaa_all.groupby(["date","hour"]).agg(
-    precip_in      = ("HourlyPrecipitation",     "mean"),
-    temp_f         = ("HourlyDryBulbTemperature", "mean"),
-    wind_speed_mph = ("HourlyWindSpeed",          "mean"),
+    precip_in      = ("HourlyPrecipitation",      "mean"),
+    temp_f         = ("HourlyDryBulbTemperature",  "mean"),
+    wind_speed_mph = ("HourlyWindSpeed",           "mean"),
 ).reset_index()
 
 noaa_hourly["date"]     = pd.to_datetime(noaa_hourly["date"])
@@ -234,62 +250,5 @@ noaa_spark = spark.createDataFrame(noaa_hourly) \
 noaa_spark.write.mode("overwrite").parquet(f"{PROCESSED}/noaa_clean")
 print(f"    NOAA hourly rows: {noaa_hourly.shape[0]:,}")
 
-# # ── STEP 5: BUILD FACT TABLE ───────────────────────────────────
-# print("\n[5/5] Building fact table...")
-
-# hvfhv_f = spark.read.parquet(f"{PROCESSED}/hvfhv_agg_full")
-# mta_f   = spark.read.parquet(f"{PROCESSED}/mta_agg_full") \
-#                      .withColumnRenamed("LocationID", "mta_LocationID")
-# noaa_f  = spark.read.parquet(f"{PROCESSED}/noaa_clean")
-
-# fact = hvfhv_f.join(
-#     mta_f,
-#     on=[
-#         hvfhv_f["PULocationID"] == mta_f["mta_LocationID"],
-#         hvfhv_f["date"]  == mta_f["date"],
-#         hvfhv_f["hour"]  == mta_f["hour"],
-#         hvfhv_f["year"]  == mta_f["year"],
-#         hvfhv_f["month"] == mta_f["month"],
-#     ],
-#     how="left"
-# ).drop("date", "hour", "year", "month", "mta_LocationID")
-
-# fact = fact.join(
-#     noaa_f,
-#     on=[fact["date"] == noaa_f["noaa_date"], fact["hour"] == noaa_f["noaa_hour"]],
-#     how="left"
-# ).drop("noaa_date", "noaa_hour")
-
-# fact = fact \
-#     .withColumn("modal_shift_index",
-#         F.when(
-#             (F.col("trip_count") > 0) & (F.col("subway_ridership") > 0),
-#             F.round(F.col("subway_ridership") / F.col("trip_count"), 4)
-#         ).otherwise(None)
-#     ) \
-#     .withColumn("mobility_gap_flag",
-#         F.when(
-#             (F.col("in_crz") == True) &
-#             (F.col("trip_count").isNotNull()) &
-#             (F.col("subway_ridership").isNull()),
-#             True
-#         ).otherwise(False)
-#     ) \
-#     .withColumn("platform_take_rate",
-#         F.when(
-#             F.col("avg_fare") > 0,
-#             F.round((F.col("avg_fare") - F.col("avg_driver_pay")) / F.col("avg_fare") * 100, 2)
-#         ).otherwise(None)
-#     ) \
-#     .withColumn("demand_elasticity",
-#         F.when(
-#             (F.col("avg_cbd_congestion_fee") > 0) & (F.col("trip_count") > 0),
-#             F.round(F.col("trip_count") / F.col("avg_cbd_congestion_fee"), 4)
-#         ).otherwise(None)
-#     )
-
-# fact.write.mode("overwrite").parquet(f"{PROCESSED}/fact_hourly_mobility")
-# print(f"    Fact table rows: {fact.count():,}")
-# print(f"\nFact table at {PROCESSED}/fact_hourly_mobility")
-print("Pipeline complete.")
+print("\nPipeline complete.")
 spark.stop()

@@ -29,7 +29,8 @@ subprocess.run(["gsutil", "cp", f"{RAW}/lookup/taxi_zone_lookup.csv", "/tmp/taxi
 lookup = pd.read_csv("/tmp/taxi_zone_lookup.csv")
 fact   = spark.read.parquet(f"{PROCESSED}/fact_hourly_mobility")
 
-PRE_MONTHS  = 12
+# SEASONALITY FIX: Both periods are now Jan–Aug (8 months each)
+PRE_MONTHS  = 8
 POST_MONTHS = 8
 
 STYLE = {
@@ -71,9 +72,13 @@ zone_monthly = fact.filter(F.col("in_crz") == True) \
          .otherwise(F.col("total_trips") / POST_MONTHS)
     ).toPandas()
 
-zone_pivot = zone_monthly.pivot(index="PULocationID", columns="pre_post_flag", values="monthly_avg_trips").reset_index().dropna()
+zone_pivot = zone_monthly.pivot(
+    index="PULocationID", columns="pre_post_flag", values="monthly_avg_trips"
+).reset_index().dropna()
 zone_pivot["pct_change"] = ((zone_pivot["post"] - zone_pivot["pre"]) / zone_pivot["pre"] * 100).round(2)
-zone_pivot = zone_pivot.merge(lookup[["LocationID","Zone","Borough"]], left_on="PULocationID", right_on="LocationID", how="left").dropna(subset=["Zone"])
+zone_pivot = zone_pivot.merge(
+    lookup[["LocationID","Zone","Borough"]], left_on="PULocationID", right_on="LocationID", how="left"
+).dropna(subset=["Zone"])
 
 zone_subway = fact.filter(
     (F.col("in_crz") == True) & (F.col("subway_ridership").isNotNull())
@@ -84,16 +89,20 @@ zone_subway = fact.filter(
          .otherwise(F.col("total_subway") / POST_MONTHS)
     ).toPandas()
 
-subway_pivot = zone_subway.pivot(index="PULocationID", columns="pre_post_flag", values="monthly_avg").reset_index().dropna()
+subway_pivot = zone_subway.pivot(
+    index="PULocationID", columns="pre_post_flag", values="monthly_avg"
+).reset_index().dropna()
 subway_pivot["subway_pct_change"] = ((subway_pivot["post"] - subway_pivot["pre"]) / subway_pivot["pre"] * 100).round(2)
 
 scatter_df = zone_pivot[["PULocationID","pct_change","Zone","pre","post"]].merge(
     subway_pivot[["PULocationID","subway_pct_change"]], on="PULocationID", how="inner"
 ).merge(lookup[["LocationID","Borough"]], left_on="PULocationID", right_on="LocationID", how="left")
 
-lookup_borough = lookup[["LocationID","Borough"]].rename(columns={"LocationID":"PULocationID","Borough":"tlc_borough"}).copy()
+lookup_borough = lookup[["LocationID","Borough"]].rename(
+    columns={"LocationID":"PULocationID","Borough":"tlc_borough"}
+).copy()
 lookup_borough["PULocationID"] = lookup_borough["PULocationID"].astype(int)
-lookup_borough["tlc_borough"] = lookup_borough["tlc_borough"].fillna("Unknown").astype(str)
+lookup_borough["tlc_borough"]  = lookup_borough["tlc_borough"].fillna("Unknown").astype(str)
 lookup_spark = spark.createDataFrame(lookup_borough)
 fact_with_borough = fact.join(F.broadcast(lookup_spark), on="PULocationID", how="left")
 
@@ -125,24 +134,38 @@ print("Plot 3: Scatter zone impact (fixed)...")
 fig, ax = plt.subplots(figsize=(14, 9))
 fig.patch.set_facecolor(STYLE['bg'])
 sizes = ((scatter_df["pre"] / scatter_df["pre"].max()) * 300 + 30).clip(lower=30)
-ax.scatter(scatter_df["pct_change"], scatter_df["subway_pct_change"], s=sizes, color=STYLE['crz'], alpha=0.65, edgecolors='white', linewidth=0.8, zorder=5)
+ax.scatter(scatter_df["pct_change"], scatter_df["subway_pct_change"], s=sizes,
+           color=STYLE['crz'], alpha=0.65, edgecolors='white', linewidth=0.8, zorder=5)
 ax.axhline(0, color=STYLE['line'], linewidth=0.8, alpha=0.4)
 ax.axvline(0, color=STYLE['line'], linewidth=0.8, alpha=0.4)
 ax.set_xlim(-14, 2); ax.set_ylim(-7, 18)
 ax.axhspan(0, 18, xmin=0, xmax=14/16, alpha=0.04, color=STYLE['subway'], zorder=0)
-ax.text(0.02, 0.98, "✓  Ride-hail drops, subway gains\n    Policy is working — modal shift occurred", transform=ax.transAxes, fontsize=9, va='top', color=STYLE['subway'], fontweight='bold', bbox=dict(boxstyle='round,pad=0.4', facecolor='#e8f8f5', alpha=0.85))
-ax.text(0.60, 0.04, "✗  Both modes drop\n    Mobility desert — no substitute available", transform=ax.transAxes, fontsize=9, va='bottom', color=STYLE['crz'], fontweight='bold', bbox=dict(boxstyle='round,pad=0.4', facecolor='#fde8ea', alpha=0.85))
+ax.text(0.02, 0.98, "✓  Ride-hail drops, subway gains\n    Policy is working — modal shift occurred",
+        transform=ax.transAxes, fontsize=9, va='top', color=STYLE['subway'], fontweight='bold',
+        bbox=dict(boxstyle='round,pad=0.4', facecolor='#e8f8f5', alpha=0.85))
+ax.text(0.60, 0.04, "✗  Both modes drop\n    Mobility desert — no substitute available",
+        transform=ax.transAxes, fontsize=9, va='bottom', color=STYLE['crz'], fontweight='bold',
+        bbox=dict(boxstyle='round,pad=0.4', facecolor='#fde8ea', alpha=0.85))
 for _, row in scatter_df.nsmallest(6, "pct_change").iterrows():
-    ax.annotate(row["Zone"], xy=(row["pct_change"], row["subway_pct_change"]), xytext=(row["pct_change"] + 0.3, row["subway_pct_change"] + 0.6), fontsize=8, color=STYLE['line'], arrowprops=dict(arrowstyle="-", color="#aaa", lw=0.8))
+    ax.annotate(row["Zone"], xy=(row["pct_change"], row["subway_pct_change"]),
+                xytext=(row["pct_change"] + 0.3, row["subway_pct_change"] + 0.6),
+                fontsize=8, color=STYLE['line'], arrowprops=dict(arrowstyle="-", color="#aaa", lw=0.8))
 for _, row in scatter_df[scatter_df["subway_pct_change"] < -1].nsmallest(3, "subway_pct_change").iterrows():
-    ax.annotate(f"{row['Zone']} ⚠", xy=(row["pct_change"], row["subway_pct_change"]), xytext=(row["pct_change"] - 0.5, row["subway_pct_change"] - 0.8), fontsize=8, color=STYLE['crz'], fontweight='bold', arrowprops=dict(arrowstyle="-", color=STYLE['crz'], lw=0.8))
+    ax.annotate(f"{row['Zone']} ⚠", xy=(row["pct_change"], row["subway_pct_change"]),
+                xytext=(row["pct_change"] - 0.5, row["subway_pct_change"] - 0.8),
+                fontsize=8, color=STYLE['crz'], fontweight='bold',
+                arrowprops=dict(arrowstyle="-", color=STYLE['crz'], lw=0.8))
 for size_val, label in [(50, "Low volume"), (150, "Med volume"), (300, "High volume")]:
     ax.scatter([], [], s=size_val, color=STYLE['crz'], alpha=0.5, label=label, edgecolors='white')
-ax.legend(title="Zone trip volume (pre-pricing)", fontsize=8, title_fontsize=8, loc='upper right', framealpha=0.85)
+ax.legend(title="Zone trip volume (pre-pricing)", fontsize=8, title_fontsize=8,
+          loc='upper right', framealpha=0.85)
 ax.set_xlabel("% Change in Monthly Ride-Hail Trips (Pre → Post Pricing)", fontsize=11)
 ax.set_ylabel("% Change in Monthly Subway Ridership (Pre → Post Pricing)", fontsize=11)
-ax.set_title("Did Subway Absorb the Displaced Ride-Hail Trips?\nEach bubble = one Manhattan CRZ zone | Bubble size = pre-pricing trip volume", fontsize=13, fontweight='bold')
-ax.text(0.01, 0.01, "Note: Only zones with MTA station coverage shown (~Manhattan CRZ).", transform=ax.transAxes, fontsize=7.5, color=STYLE['neutral'], va='bottom')
+ax.set_title("Did Subway Absorb the Displaced Ride-Hail Trips?\n"
+             "Each bubble = one Manhattan CRZ zone | Bubble size = pre-pricing trip volume",
+             fontsize=13, fontweight='bold')
+ax.text(0.01, 0.01, "Note: Only zones with MTA station coverage shown (~Manhattan CRZ).",
+        transform=ax.transAxes, fontsize=7.5, color=STYLE['neutral'], va='bottom')
 plt.tight_layout()
 save_plot("03_scatter_zone_impact_fixed.png")
 
@@ -160,15 +183,20 @@ pre  = overall[overall["pre_post_flag"] == "pre"].sort_values("hour")
 post = overall[overall["pre_post_flag"] == "post"].sort_values("hour")
 ax.fill_between(pre["hour"],  pre["avg_trips"],  alpha=0.15, color=STYLE['noncrz'])
 ax.fill_between(post["hour"], post["avg_trips"], alpha=0.15, color=STYLE['crz'])
-ax.plot(pre["hour"],  pre["avg_trips"],  color=STYLE['noncrz'], linewidth=2.5, label="Before pricing (2024)")
-ax.plot(post["hour"], post["avg_trips"], color=STYLE['crz'],    linewidth=2.5, label="After pricing (2025)")
+ax.plot(pre["hour"],  pre["avg_trips"],  color=STYLE['noncrz'], linewidth=2.5,
+        label="Before pricing (Jan–Aug 2024)")
+ax.plot(post["hour"], post["avg_trips"], color=STYLE['crz'],    linewidth=2.5,
+        label="After pricing (Jan–Aug 2025)")
 for rush in [(7,10),(17,20)]: ax.axvspan(rush[0], rush[1], alpha=0.08, color='orange')
 if pre["avg_trips"].max() > 0:
     drop_pct = (post["avg_trips"].max() - pre["avg_trips"].max()) / pre["avg_trips"].max() * 100
-    ax.text(0.97, 0.95, f"Peak drop: {drop_pct:+.1f}%", transform=ax.transAxes, ha='right', va='top', fontsize=9, color=STYLE['crz'], fontweight='bold', bbox=dict(boxstyle='round,pad=0.3', facecolor='#fde8ea', alpha=0.85))
+    ax.text(0.97, 0.95, f"Peak drop: {drop_pct:+.1f}%", transform=ax.transAxes,
+            ha='right', va='top', fontsize=9, color=STYLE['crz'], fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='#fde8ea', alpha=0.85))
 ax.set_title("Overall: Before vs After Pricing", fontsize=11, fontweight='bold')
 ax.set_ylabel("Avg Trips per Zone-Hour")
-ax.set_xticks(range(0, 24, 3)); ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
+ax.set_xticks(range(0, 24, 3))
+ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
 ax.legend(fontsize=8)
 
 # Panel 2: Rush vs off-peak
@@ -184,9 +212,10 @@ if len(offp_pre) and len(offp_post):
     ax.plot(offp_pre["hour"],  offp_pre["avg_trips"],  color=STYLE['noncrz'], linewidth=2, linestyle='--', label="Off-peak — before")
     ax.plot(offp_post["hour"], offp_post["avg_trips"], color=STYLE['noncrz'], linewidth=2, label="Off-peak — after")
 for rush in [(7,10),(17,20)]: ax.axvspan(rush[0], rush[1], alpha=0.08, color='orange')
-ax.set_title("Rush Hour vs Off-Peak Impact", fontsize=11, fontweight='bold')
+ax.set_title("Rush Hour vs Off-Peak Impact\n(Weekdays Only)", fontsize=11, fontweight='bold')
 ax.set_ylabel("Avg Trips per Zone-Hour")
-ax.set_xticks(range(0, 24, 3)); ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
+ax.set_xticks(range(0, 24, 3))
+ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
 ax.legend(fontsize=7.5, ncol=2)
 
 # Panel 3: Weekday vs weekend
@@ -203,7 +232,8 @@ if len(we_pre) and len(we_post):
     ax.plot(we_post["hour"], we_post["avg_trips"], color=STYLE['subway'], linewidth=2, label="Weekend — after")
 ax.set_title("Weekday vs Weekend Impact", fontsize=11, fontweight='bold')
 ax.set_ylabel("Avg Trips per Zone-Hour")
-ax.set_xticks(range(0, 24, 3)); ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
+ax.set_xticks(range(0, 24, 3))
+ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
 ax.legend(fontsize=7.5, ncol=2)
 
 # Panel 4: Difference curve
@@ -216,13 +246,22 @@ ax.bar(diff["hour"], diff["diff"], color=colors_diff, width=0.8, alpha=0.85)
 ax.axhline(0, color=STYLE['line'], linewidth=1)
 for rush in [(7,10),(17,20)]: ax.axvspan(rush[0], rush[1], alpha=0.08, color='orange')
 worst = diff.loc[diff["diff"].idxmin()]
-ax.annotate(f"Biggest drop\n{int(worst['hour']):02d}:00 ({worst['diff']:+.1f} trips)", xy=(worst["hour"], worst["diff"]), xytext=(worst["hour"] + 2, worst["diff"] - 3), arrowprops=dict(arrowstyle="->", color=STYLE['crz'], lw=1.2), fontsize=8.5, color=STYLE['crz'], fontweight='bold')
+ax.annotate(f"Biggest drop\n{int(worst['hour']):02d}:00 ({worst['diff']:+.1f} trips)",
+            xy=(worst["hour"], worst["diff"]),
+            xytext=(worst["hour"] + 2, worst["diff"] - 3),
+            arrowprops=dict(arrowstyle="->", color=STYLE['crz'], lw=1.2),
+            fontsize=8.5, color=STYLE['crz'], fontweight='bold')
 ax.set_title("Where Did Trips Disappear? (Post − Before, per Hour)", fontsize=11, fontweight='bold')
 ax.set_ylabel("Change in Avg Trips per Zone-Hour"); ax.set_xlabel("Hour of Day")
-ax.set_xticks(range(0, 24, 3)); ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
-ax.legend(handles=[mpatches.Patch(color=STYLE['neg'], label='Fewer trips after pricing'), mpatches.Patch(color=STYLE['pos'], label='More trips after pricing')], fontsize=8)
+ax.set_xticks(range(0, 24, 3))
+ax.set_xticklabels([f"{h:02d}:00" for h in range(0, 24, 3)], rotation=25, fontsize=8)
+ax.legend(handles=[
+    mpatches.Patch(color=STYLE['neg'], label='Fewer trips after pricing'),
+    mpatches.Patch(color=STYLE['pos'], label='More trips after pricing'),
+], fontsize=8)
 
-fig.suptitle("How Congestion Pricing Reshaped Ride-Hail Demand Hour by Hour\nManhattan CRZ Zones | Orange = Rush Hours", fontsize=13, fontweight='bold', y=1.01)
+fig.suptitle("How Congestion Pricing Reshaped Ride-Hail Demand Hour by Hour\n"
+             "Manhattan CRZ Zones | Orange = Rush Hours", fontsize=13, fontweight='bold', y=1.01)
 plt.tight_layout()
 save_plot("04_small_multiples_hourly_fixed.png")
 
@@ -236,24 +275,39 @@ all_zones["pct_change_display"] = all_zones["pct_change"].clip(upper=CAP)
 all_zones["is_outlier"] = all_zones["pct_change"] > CAP
 fig, ax = plt.subplots(figsize=(13, max(10, len(all_zones) * 0.22)))
 fig.patch.set_facecolor(STYLE['bg'])
-bar_colors = ['#adb5bd' if r["is_outlier"] else (STYLE['neg'] if r["pct_change_display"] < 0 else STYLE['pos']) for _, r in all_zones.iterrows()]
-bars = ax.barh(all_zones["Zone"], all_zones["pct_change_display"], color=bar_colors, edgecolor='white', linewidth=0.4, height=0.7)
+bar_colors = [
+    '#adb5bd' if r["is_outlier"] else (STYLE['neg'] if r["pct_change_display"] < 0 else STYLE['pos'])
+    for _, r in all_zones.iterrows()
+]
+bars = ax.barh(all_zones["Zone"], all_zones["pct_change_display"],
+               color=bar_colors, edgecolor='white', linewidth=0.4, height=0.7)
 for bar, (_, row) in zip(bars, all_zones.iterrows()):
     val      = row["pct_change_display"]
     true_val = row["pct_change"]
     if abs(val) > 1:
         label = f"{true_val:.1f}% →" if row["is_outlier"] else f"{val:.1f}%"
-        ax.text(val - 0.2 if val < 0 else val + 0.2, bar.get_y() + bar.get_height()/2, label, va='center', ha='right' if val < 0 else 'left', fontsize=7.5, color='white' if abs(val) > 4 else STYLE['line'], fontweight='bold')
+        ax.text(val - 0.2 if val < 0 else val + 0.2, bar.get_y() + bar.get_height()/2,
+                label, va='center', ha='right' if val < 0 else 'left', fontsize=7.5,
+                color='white' if abs(val) > 4 else STYLE['line'], fontweight='bold')
 ax.axvline(0, color=STYLE['line'], linewidth=1)
 ax.set_xlim(-16, CAP + 3)
-ax.set_xlabel("% Change in Monthly Avg Trips\n(Normalized: Pre = 12 months avg, Post = 8 months avg)", fontsize=10)
-ax.set_title("Every Major CRZ Zone Lost Ride-Hail Volume After Congestion Pricing", fontsize=13, fontweight='bold')
+ax.set_xlabel("% Change in Monthly Avg Trips\n(Normalized: Jan–Aug 2024 vs Jan–Aug 2025)", fontsize=10)
+ax.set_title("Every Major CRZ Zone Lost Ride-Hail Volume After Congestion Pricing",
+             fontsize=13, fontweight='bold')
 outliers = all_zones[all_zones["is_outlier"]]
 if len(outliers):
     outlier_names = ", ".join(outliers["Zone"].tolist())
-    ax.text(0.01, 0.995, f"* Bars capped at +{CAP:.0f}% for readability. Actual values — {outlier_names}.", transform=ax.transAxes, fontsize=7.5, va='top', color=STYLE['neutral'], bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
-ax.legend(handles=[mpatches.Patch(color=STYLE['neg'], label='Declined'), mpatches.Patch(color=STYLE['pos'], label='Increased'), mpatches.Patch(color='#adb5bd', label=f'Capped at +{CAP:.0f}%')], fontsize=8.5, loc='lower right')
-ax.grid(axis='x', alpha=0.3); ax.set_axisbelow(True)
+    ax.text(0.01, 0.995,
+            f"* Bars capped at +{CAP:.0f}% for readability. Actual values — {outlier_names}.",
+            transform=ax.transAxes, fontsize=7.5, va='top', color=STYLE['neutral'],
+            bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
+ax.legend(handles=[
+    mpatches.Patch(color=STYLE['neg'],  label='Declined'),
+    mpatches.Patch(color=STYLE['pos'],  label='Increased'),
+    mpatches.Patch(color='#adb5bd',     label=f'Capped at +{CAP:.0f}%'),
+], fontsize=8.5, loc='lower right')
+ax.grid(axis='x', alpha=0.3)
+ax.set_axisbelow(True)
 plt.tight_layout()
 save_plot("05_diverging_bar_zones_fixed.png")
 
