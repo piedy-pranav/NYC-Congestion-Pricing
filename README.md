@@ -10,15 +10,15 @@
 1. [Project Overview](#project-overview)
 2. [Key Findings](#key-findings)
 3. [Pipeline Architecture](#pipeline-architecture)
-4. **[How to Run the Pipeline](#how-to-run-the-pipeline)**
-5. [File Descriptions](#file-descriptions)
-6. [Airflow Orchestration — Deep Dive](#airflow-orchestration--deep-dive)
-7. [Spark Transformations — Deep Dive](#spark-transformations--deep-dive)
-8. [Snowflake Schema](#snowflake-schema)
-9. **[Tableau Dashboard](#tableau-dashboard)**
-10. **[Data Sources](#data-sources)**
-11. [Known Limitations](#known-limitations)
-12. [Future Scope](#future-scope)
+4. **[How to Run the Pipeline](#how-to-run-the-pipeline)** 📌
+6. [File Descriptions](#file-descriptions)
+7. [Airflow Orchestration — Deep Dive](#airflow-orchestration--deep-dive)
+8. [Spark Transformations — Deep Dive](#spark-transformations--deep-dive)
+9. [Snowflake Schema](#snowflake-schema)
+10. **[Tableau Dashboard](#tableau-dashboard)** 📌
+11. **[Data Sources](#data-sources)** 📌
+12. [Known Limitations](#known-limitations)
+13. [Future Scope](#future-scope)
 
 ---
 
@@ -36,6 +36,8 @@ This project builds a full end-to-end data engineering pipeline to process ~18GB
 
 The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weather data; processes them using Apache Spark on GCP Dataproc; loads the results into Snowflake; and serves interactive visualizations via Tableau.
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Key Findings
@@ -50,6 +52,8 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
 | **Weather Interaction** | Weather was not a significant moderator of the pricing effect (p=0.439). |
 
 **Interpretation:** The $1.50 fee did not produce a clean reduction in CRZ demand. Platforms absorbed the fee to protect demand, trips displaced spatially rather than disappearing, and any modal shift to transit was short-lived. The policy generated MTA revenue but did not achieve its congestion reduction goal at the $1.50 price point.
+
+[🔝](#table-of-contents)
 
 ---
 
@@ -154,6 +158,8 @@ During development, we explored building a custom React frontend and a Streamlit
 - **Serving:** Snowflake (account: MTB23973, database: nyc_mobility, schema: analytics)
 - **Visualization:** Tableau Public
 
+[🔝](#table-of-contents)
+
 ---
 
 ## How to Run the Pipeline
@@ -208,6 +214,8 @@ The following infrastructure is live and will remain up through the grading peri
 - Snowflake account with all tables and views
 
 **You do not need to provision anything.** Just run the command above.
+
+[🔝](#table-of-contents)
 
 ---
 
@@ -427,6 +435,8 @@ These files were used during local development and debugging before deploying to
 
 **These files are not used in production.** The production versions are in [`scripts/`](scripts/).
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Airflow Orchestration — Deep Dive
@@ -489,6 +499,8 @@ This guarantees that a failed pipeline run leaves the system in a clean empty st
 **What rollback does NOT touch:**
 - `gs://msba405-nyc-mobility-data/raw/` — raw data is immutable, never modified
 - Snowflake views, table schemas, and storage integration — structural objects are not affected
+
+[🔝](#table-of-contents)
 
 ---
 
@@ -553,6 +565,8 @@ fact = hvfhv_f.join(mta_f, on=[
 
 Explicit column references are used throughout to prevent Spark's AnalysisException on ambiguous column names. MTA columns are pre-renamed with `mta_` prefix before joining. After the join, only the MTA-prefixed duplicates are dropped — the HVFHV versions of date/hour/year/month are preserved.
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Snowflake Schema
@@ -594,6 +608,8 @@ Supporting tables (audit/reproducibility, not used in Tableau):
 - `temp_f` / `precip_in` null (~945K rows): NOAA data has gaps — approximately 20% of hours have no reading from any of the three weather stations.
 - Both are expected and documented. All other columns have zero nulls.
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Tableau Dashboard
@@ -607,6 +623,8 @@ Three dashboards:
 
 All dashboards use Snowflake extract (not live connection) for instant rendering.
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Data Sources
@@ -619,6 +637,8 @@ All dashboards use Snowflake extract (not live connection) for instant rendering
 | NYC Taxi Zone Lookup | NYC TLC | CSV + Shapefile | Static | <5MB |
 
 **Download links:** See [`data/sources.md`](data/sources.md)
+
+[🔝](#table-of-contents)
 
 ---
 
@@ -636,6 +656,8 @@ All dashboards use Snowflake extract (not live connection) for instant rendering
 
 6. **Control group:** Non-CRZ zones include outer borough zones (Staten Island, Far Rockaway) that may be poor counterfactuals for Midtown Manhattan. Border zones would be a more defensible control group.
 
+[🔝](#table-of-contents)
+
 ---
 
 ## Future Scope
@@ -648,3 +670,4 @@ All dashboards use Snowflake extract (not live connection) for instant rendering
 6. **Prefect orchestration** — replace Airflow/SQLite with Prefect for more reliable scheduling
 7. **Incremental pipeline** — monthly updates as new TLC data is released rather than full reprocessing
 
+[🔝](#table-of-contents)
