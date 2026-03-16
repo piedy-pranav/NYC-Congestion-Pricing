@@ -10,13 +10,13 @@
 1. [Project Overview](#project-overview)
 2. [Key Findings](#key-findings)
 3. [Pipeline Architecture](#pipeline-architecture)
-4. [How to Run the Pipeline](#how-to-run-the-pipeline)
+4. **[How to Run the Pipeline](#how-to-run-the-pipeline)**
 5. [File Descriptions](#file-descriptions)
 6. [Airflow Orchestration — Deep Dive](#airflow-orchestration--deep-dive)
 7. [Spark Transformations — Deep Dive](#spark-transformations--deep-dive)
 8. [Snowflake Schema](#snowflake-schema)
-9. [Tableau Dashboard](#tableau-dashboard)
-10. [Data Sources](#data-sources)
+9. **[Tableau Dashboard](#tableau-dashboard)**
+10. **[Data Sources](#data-sources)**
 11. [Known Limitations](#known-limitations)
 12. [Future Scope](#future-scope)
 
@@ -60,9 +60,9 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
 │                        RAW DATA (GCS)                           │
 │  gs://msba405-nyc-mobility-data/raw/                            │
 │  ├── hvfhv/     ~18GB TLC parquet files (16 months)             │
-│  ├── mta/       MTA subway hourly ridership CSV                  │
+│  ├── mta/       MTA subway hourly ridership CSV                 │
 │  ├── noaa/      Weather CSV (JFK, LGA, Central Park)            │
-│  └── lookup/    NYC taxi zone shapefile + CSV                    │
+│  └── lookup/    NYC taxi zone shapefile + CSV                   │
 └──────────────────────────┬──────────────────────────────────────┘
                            │ Airflow DAG triggers
                            ▼
@@ -70,42 +70,42 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
 │              STEP 1: ETL — test_dataproc.py                     │
 │  Dataproc Spark job                                             │
 │  • Builds MTA station→zone crosswalk via GeoPandas spatial join │
-│  • Processes 16 HVFHV parquet files month by month             │
+│  • Processes 16 HVFHV parquet files month by month              │
 │  • Aggregates 200M+ trip rows to hourly zone summaries          │
-│  • Assigns pre_post_flag, in_crz, is_rush_hour flags           │
+│  • Assigns pre_post_flag, in_crz, is_rush_hour flags            │
 │  • Processes MTA ridership and links to taxi zones              │
 │  • Cleans and averages NOAA weather across 3 stations           │
-│  Output: hvfhv_agg_full, mta_agg_full, noaa_clean (GCS)        │
+│  Output: hvfhv_agg_full, mta_agg_full, noaa_clean (GCS)         │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │           STEP 2: FACT TABLE — build_fact.py                    │
 │  Dataproc Spark job                                             │
-│  • Joins hvfhv_agg_full + mta_agg_full on zone+date+hour       │
+│  • Joins hvfhv_agg_full + mta_agg_full on zone+date+hour        │
 │  • Joins NOAA weather on date+hour                              │
 │  • Derives modal_shift_index, mobility_gap_flag,                │
 │    platform_take_rate, demand_elasticity                        │
-│  Output: fact_hourly_mobility (GCS) — 4,692,159 rows           │
+│  Output: fact_hourly_mobility (GCS) — 4,692,159 rows            │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│        STEP 3: DESCRIPTIVE VIZ — viz_dataproc.py               │
+│        STEP 3: DESCRIPTIVE VIZ — viz_dataproc.py                │
 │  Dataproc Spark job                                             │
-│  • 8 exploratory plots: trip volume, modal shift,              │
+│  • 8 exploratory plots: trip volume, modal shift,               │
 │    zone-level changes, fare, ridership, rush hour, gaps         │
 │  Output: PNG plots in gs://.../output/plots/                    │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│      STEP 4: EXTENDED ANALYSIS — test2_dataproc.py             │
+│      STEP 4: EXTENDED ANALYSIS — test2_dataproc.py              │
 │  Dataproc Spark job                                             │
-│  • DiD regression (WLS, zone FE, clustered SE)                 │
-│  • Platform asymmetry (Uber vs Lyft)                           │
+│  • DiD regression (WLS, zone FE, clustered SE)                  │
+│  • Platform asymmetry (Uber vs Lyft)                            │
 │  • Fare passthrough analysis                                    │
-│  • Spatial spillover by distance band from CRZ                 │
+│  • Spatial spillover by distance band from CRZ                  │
 │  • Weather interaction regression                               │
 │  • Modal shift persistence / adoption curve                     │
 │  Output: CSV result tables + plots in GCS                       │
@@ -113,7 +113,7 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│          STEP 5: EXTENDED VIZ — viz2_dataproc.py               │
+│          STEP 5: EXTENDED VIZ — viz2_dataproc.py                │
 │  Dataproc Spark job                                             │
 │  • Fixed scatter, small multiples, diverging bar charts         │
 │  Output: PNG plots in gs://.../output/plots/                    │
@@ -121,27 +121,27 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│         STEP 6: SNOWFLAKE LOAD — load_snowflake task           │
-│  Airflow PythonOperator (runs on airflow-vm)                   │
-│  • Truncates all 4 Snowflake tables                            │
-│  • COPY INTO from GCS stage via Parquet file format            │
-│  • Loads: fact_hourly_mobility, hvfhv_agg_full,                │
-│           mta_agg_full, noaa_clean                             │
+│         STEP 6: SNOWFLAKE LOAD — load_snowflake task            │
+│  Airflow PythonOperator (runs on airflow-vm)                    │
+│  • Truncates all 4 Snowflake tables                             │
+│  • COPY INTO from GCS stage via Parquet file format             │
+│  • Loads: fact_hourly_mobility, hvfhv_agg_full,                 │
+│           mta_agg_full, noaa_clean                              │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │              SNOWFLAKE — Serving Layer                          │
 │  Database: nyc_mobility | Schema: analytics                     │
-│  • 4 base tables + 7 analytical views                          │
-│  • GCS storage integration for direct parquet loading          │
+│  • 4 base tables + 7 analytical views                           │
+│  • GCS storage integration for direct parquet loading           │
 └──────────────────────────┬──────────────────────────────────────┘
                            │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │              TABLEAU PUBLIC — Client Layer                      │
-│  Interactive dashboard with filters, drill-down, pivots        │
-│  Connected via Snowflake extract (not live connection)         │
+│  Interactive dashboard with filters, drill-down, pivots         │
+│  Connected via Snowflake extract (not live connection)          │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -213,7 +213,7 @@ The following infrastructure is live and will remain up through the grading peri
 
 ## File Descriptions
 
-### `dags/nyc_mobility_pipeline.py` — Airflow DAG
+### [`dags/nyc_mobility_pipeline.py`](dags/nyc_mobility_pipeline.py) — Airflow DAG
 
 The orchestration file that defines the full pipeline as a directed acyclic graph. Contains:
 - `make_pyspark_job(script_path)` — helper that constructs the Dataproc job specification for each PySpark script
@@ -224,7 +224,7 @@ The orchestration file that defines the full pipeline as a directed acyclic grap
 
 ---
 
-### `scripts/test_dataproc.py` — ETL Pipeline (Steps 1-4 of data processing)
+### [`scripts/test_dataproc.py`](scripts/test_dataproc.py) — ETL Pipeline (Steps 1-4 of data processing)
 
 The heaviest script in the pipeline. Runs on Dataproc and processes all raw data into clean aggregated parquets.
 
@@ -254,7 +254,7 @@ Downloads 6 weather CSV files (JFK, LGA, Central Park × 2 years) from GCS. Caps
 
 ---
 
-### `scripts/build_fact.py` — Fact Table Builder
+### [`scripts/build_fact.py`](scripts/build_fact.py) — Fact Table Builder
 
 Reads the three processed parquets and joins them into the central analytical table.
 
@@ -276,7 +276,7 @@ Left join on `date = noaa_date AND hour = noaa_hour`. All zones and hours get th
 
 ---
 
-### `scripts/viz_dataproc.py` — Descriptive Visualizations (8 plots)
+### [`scripts/viz_dataproc.py`](scripts/viz_dataproc.py) — Descriptive Visualizations (8 plots)
 
 Reads `fact_hourly_mobility` from GCS and produces 8 exploratory plots saved back to GCS output folder. Uses matplotlib with a consistent style palette. All plots use GCS paths for both reading and writing via `gsutil cp`.
 
@@ -291,7 +291,7 @@ Reads `fact_hourly_mobility` from GCS and produces 8 exploratory plots saved bac
 
 ---
 
-### `scripts/test2_dataproc.py` — Extended Statistical Analysis (6 analyses)
+### [`scripts/test2_dataproc.py`](scripts/test2_dataproc.py) — Extended Statistical Analysis (6 analyses)
 
 Reads `fact_hourly_mobility` and `hvfhv_agg_full` from GCS. Runs six statistical analyses using pandas + statsmodels on `.toPandas()` aggregations.
 
@@ -315,7 +315,7 @@ Fits logarithmic and square-root curves to the post-pricing monthly MSI values. 
 
 ---
 
-### `scripts/viz2_dataproc.py` — Extended Analysis Visualizations (fixed plots 3, 4, 5)
+### [`scripts/viz2_dataproc.py`](scripts/viz2_dataproc.py) — Extended Analysis Visualizations (fixed plots 3, 4, 5)
 
 Produces corrected versions of scatter, small multiples, and diverging bar charts that were updated after the initial viz run to fix outlier handling, normalization, and panel layout.
 
@@ -325,25 +325,25 @@ Produces corrected versions of scatter, small multiples, and diverging bar chart
 
 ---
 
-### `scripts/build_fact.py` — (also documented above, standalone version)
+### [`scripts/build_fact.py`](scripts/build_fact.py) — (also documented above, standalone version)
 
 This is also the standalone fact table builder used when running `build_fact.py` as a separate Dataproc job in the Airflow DAG. It reads the three processed parquets from GCS (not local) and writes `fact_hourly_mobility` back to GCS.
 
 ---
 
-### `scripts/verify.py` — Snowflake Health Check Runner
+### [`scripts/verify.py`](scripts/verify.py) — Snowflake Health Check Runner
 
 Utility script for running data quality checks against Snowflake after pipeline completion. Connects using snowsql and runs the 13 verification queries from `snowflake/health_check.sql`.
 
 ---
 
-### `scripts/install_deps.sh` — Dataproc Initialization Script
+### [`scripts/install_deps.sh`](scripts/install_deps.sh) — Dataproc Initialization Script
 
 Bash script run on every Dataproc cluster node at startup. Installs Python dependencies not available in the default Dataproc image: geopandas, shapely, pyproj, statsmodels, scipy, seaborn. Uses `pip install --break-system-packages` because Dataproc uses a system Python.
 
 ---
 
-### `snowflake/setup.sql` — One-Time Snowflake Account Setup
+### [`snowflake/setup.sql`](snowflake/setup.sql) — One-Time Snowflake Account Setup
 
 Run once to initialize the Snowflake environment:
 - Creates database `nyc_mobility` and schema `analytics`
@@ -354,7 +354,7 @@ Run once to initialize the Snowflake environment:
 
 ---
 
-### `snowflake/schema.sql` — Table Definitions and Data Loading
+### [`snowflake/schema.sql`](snowflake/schema.sql) — Table Definitions and Data Loading
 
 Defines all 5 Snowflake tables and loads data from GCS:
 - File format: `parquet_format` (Snappy compressed)
@@ -365,7 +365,7 @@ Defines all 5 Snowflake tables and loads data from GCS:
 
 ---
 
-### `snowflake/views.sql` — Tableau-Facing Analytical Views
+### [`snowflake/views.sql`](snowflake/views.sql) — Tableau-Facing Analytical Views
 
 7 pre-aggregated views that Tableau connects to directly. All heavy computation is done at view definition time so dashboard interactions are instant.
 
@@ -383,13 +383,13 @@ All fare views exclude rows where `avg_fare <= 0` (~26k rows with negative fares
 
 ---
 
-### `snowflake/health_check.sql` — Data Quality Verification
+### [`snowflake/health_check.sql`](snowflake/health_check.sql) — Data Quality Verification
 
 13 queries to verify data integrity after every pipeline run. Checks: row counts, date range, year/month coverage (Jan-Aug only), CRZ flag distribution, rush hour flag correctness, Uber/Lyft share sanity, CBD fee values, null counts on all columns, dim_zone join integrity, hour range, trip count sanity, fare sanity, modal shift index sanity.
 
 ---
 
-### `snowflake/passthrough_analysis.sql` — Fare Passthrough Deep Dive
+### [`snowflake/passthrough_analysis.sql`](snowflake/passthrough_analysis.sql) — Fare Passthrough Deep Dive
 
 3 progressively rigorous queries for analyzing who absorbed the $1.50 fee:
 - **Query 14:** Simple pre vs post base fare comparison by hour and distance
@@ -398,34 +398,34 @@ All fare views exclude rows where `avg_fare <= 0` (~26k rows with negative fares
 
 ---
 
-### `setup/gcp_setup.sh` — GCP Infrastructure Setup
+### [`setup/gcp_setup.sh`](setup/gcp_setup.sh) — GCP Infrastructure Setup
 
 Documents all infrastructure setup commands including GCS bucket creation, Dataproc cluster creation, Airflow VM provisioning, static IP assignment, and firewall rules. Credentials are redacted — contact team for Snowflake account details.
 
 ---
 
-### `data/sources.md` — Dataset Download Links
+### [`data/sources.md`](data/sources.md) — Dataset Download Links
 
 Direct links to all four raw datasets with download instructions, GCS folder structure, and file naming conventions.
 
 ---
 
-### `requirements.txt` — Python Dependencies
+### [`requirements.txt`](requirements.txt) — Python Dependencies
 
 All Python packages required to run the PySpark scripts locally or on Dataproc.
 
 ---
 
-### `local_analyses/` — Development and Debugging Files
+### [`local_analyses/`](local_analyses/) — Development and Debugging Files
 
 These files were used during local development and debugging before deploying to Dataproc. They use local file paths (`data/raw/`, `data/processed/`) instead of GCS paths, and represent earlier versions of the pipeline before all production fixes were applied. They are included per course requirements to show all code written.
 
-- `test.py` — Original local pipeline (pre-fixes: HV0005=uber label was swapped, PRE_MONTHS=12, pickup-only in_crz, includes Step 5 fact build inline)
-- `test2.py` — Local extended analysis with local file paths
-- `viz.py` — Local descriptive visualization with local paths
-- `viz2.py` — Local fixed visualization plots with local paths
+- [`test.py`](local_analyses/test.py) — Original local pipeline (pre-fixes: HV0005=uber label was swapped, PRE_MONTHS=12, pickup-only in_crz, includes Step 5 fact build inline)
+- [`test2.py`](local_analyses/test2.py) — Local extended analysis with local file paths
+- [`viz.py`](local_analyses/viz.py) — Local descriptive visualization with local paths
+- [`viz2.py`](local_analyses/viz2.py) — Local fixed visualization plots with local paths
 
-**These files are not used in production.** The production versions are in `scripts/`.
+**These files are not used in production.** The production versions are in [`scripts/`](scripts/).
 
 ---
 
@@ -602,7 +602,7 @@ Supporting tables (audit/reproducibility, not used in Tableau):
 
 Three dashboards:
 1. **Demand Impact** — City-wide trip volume pre vs post, modal shift index over time
-2. **Economic Impact** — Fare passthrough, Uber vs Lyft share, platform take rate
+2. **Economic Impact** — Fare pass-through, Uber vs Lyft share, platform take rate
 3. **Spatial Analysis** — Borough map, zone-level spillover
 
 All dashboards use Snowflake extract (not live connection) for instant rendering.
@@ -618,7 +618,7 @@ All dashboards use Snowflake extract (not live connection) for instant rendering
 | NOAA Weather | NOAA ISD | CSV | Jan 2024 – Aug 2025 | ~50MB |
 | NYC Taxi Zone Lookup | NYC TLC | CSV + Shapefile | Static | <5MB |
 
-**Download links:** See `data/sources.md`
+**Download links:** See [`data/sources.md`](data/sources.md)
 
 ---
 
