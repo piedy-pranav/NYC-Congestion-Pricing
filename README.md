@@ -2,6 +2,9 @@
 ## NYC Congestion Pricing: Impact on Ride-Hail Demand
 
 **Course:** MSBA 405 — Database Management | **UCLA Anderson School of Management**
+**Team:** Kartikeya Mandhar · Pranav Piedy · Forum Sanjanwala · Jacinta Escaffi · Shreyans Satpathy
+
+> For deep technical dives into pipeline design decisions, statistical methodology, and Spark transformation logic, see [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md).
 
 ---
 
@@ -11,14 +14,17 @@
 2. [Key Findings](#key-findings)
 3. [Pipeline Architecture](#pipeline-architecture)
 4. [How to Run the Pipeline](#how-to-run-the-pipeline)
-5. [File Descriptions](#file-descriptions)
-6. [Airflow Orchestration — Deep Dive](#airflow-orchestration--deep-dive)
-7. [Spark Transformations — Deep Dive](#spark-transformations--deep-dive)
-8. [Snowflake Schema](#snowflake-schema)
-9. [Tableau Dashboard](#tableau-dashboard)
-10. [Data Sources](#data-sources)
-11. [Known Limitations](#known-limitations)
-12. [Future Scope](#future-scope)
+   - [Prerequisites](#prerequisites)
+   - [Option 1: SSH Trigger (Recommended)](#option-1-ssh-trigger-recommended)
+   - [Option 2: Spark-Submit from Local Machine](#option-2-spark-submit-from-local-machine)
+   - [Option 3: Full Local Run](#option-3-full-local-run)
+5. [Repository Structure](#repository-structure)
+6. [File Descriptions](#file-descriptions)
+7. [Snowflake Schema](#snowflake-schema)
+8. [Tableau Dashboard](#tableau-dashboard)
+9. [Data Sources](#data-sources)
+10. [Known Limitations](#known-limitations)
+11. [Future Scope](#future-scope)
 
 ---
 
@@ -43,10 +49,10 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
 | Analysis | Finding |
 |---|---|
 | **Demand Impact (DiD)** | -50.2% reduction in CRZ ride-hail demand (p<0.001, weighted WLS, zone FE, clustered SE). Conservative specification: -4.24% (p=0.64). True effect lies between these bounds. |
-| **Fare Passthrough** | Platforms absorbed the majority of the $1.50 fee. Across 407 of 472 hour/distance buckets, CRZ riders bore zero additional base fare burden relative to non-CRZ riders in the same period. |
-| **Modal Shift** | Modal Shift Index (subway riders per ride-hail trip) rose post-pricing in CRZ zones, peaking in April-May 2025 before declining — suggesting short-term behavioral shift that faded by summer. |
-| **Spatial Spillover** | Trip volume increased +5.5% in zones 500m-1km outside the CRZ boundary — trips displaced rather than eliminated. |
-| **Platform Competition** | Lyft gained approximately 3-4 percentage points of market share from Uber post-pricing in CRZ zones. |
+| **Fare Passthrough** | Platforms absorbed the majority of the $1.50 fee. Across 407 of 472 hour/distance buckets, CRZ riders bore zero additional base fare burden relative to non-CRZ riders. |
+| **Modal Shift** | Modal Shift Index rose post-pricing in CRZ zones, peaking April–May 2025 before declining — short-term behavioral shift that faded by summer. |
+| **Spatial Spillover** | Trip volume increased +5.5% in zones 500m–1km outside the CRZ boundary — trips displaced rather than eliminated. |
+| **Platform Competition** | Lyft gained ~3–4 percentage points of market share from Uber post-pricing in CRZ zones. |
 | **Weather Interaction** | Weather was not a significant moderator of the pricing effect (p=0.439). |
 
 **Interpretation:** The $1.50 fee did not produce a clean reduction in CRZ demand. Platforms absorbed the fee to protect demand, trips displaced spatially rather than disappearing, and any modal shift to transit was short-lived. The policy generated MTA revenue but did not achieve its congestion reduction goal at the $1.50 price point.
@@ -68,490 +74,517 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │              STEP 1: ETL — test_dataproc.py                     │
-│  Dataproc Spark job                                             │
-│  • Builds MTA station→zone crosswalk via GeoPandas spatial join │
-│  • Processes 16 HVFHV parquet files month by month             │
-│  • Aggregates 200M+ trip rows to hourly zone summaries          │
-│  • Assigns pre_post_flag, in_crz, is_rush_hour flags           │
-│  • Processes MTA ridership and links to taxi zones              │
-│  • Cleans and averages NOAA weather across 3 stations           │
-│  Output: hvfhv_agg_full, mta_agg_full, noaa_clean (GCS)        │
+│  • MTA station→zone crosswalk (GeoPandas spatial join)          │
+│  • 16 HVFHV parquet files → hourly zone aggregations           │
+│  • MTA ridership → zone-hour aggregations                       │
+│  • NOAA weather → hourly city-wide signal                       │
+│  Output: hvfhv_agg_full, mta_agg_full, noaa_clean              │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │           STEP 2: FACT TABLE — build_fact.py                    │
-│  Dataproc Spark job                                             │
-│  • Joins hvfhv_agg_full + mta_agg_full on zone+date+hour       │
-│  • Joins NOAA weather on date+hour                              │
+│  • Joins 3 parquets into fact_hourly_mobility                   │
 │  • Derives modal_shift_index, mobility_gap_flag,                │
 │    platform_take_rate, demand_elasticity                        │
-│  Output: fact_hourly_mobility (GCS) — 4,692,159 rows           │
+│  Output: fact_hourly_mobility — 4,692,159 rows                  │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │        STEP 3: DESCRIPTIVE VIZ — viz_dataproc.py               │
-│  Dataproc Spark job                                             │
-│  • 8 exploratory plots: trip volume, modal shift,              │
-│    zone-level changes, fare, ridership, rush hour, gaps         │
-│  Output: PNG plots in gs://.../output/plots/                    │
+│  • 8 exploratory plots → GCS output folder                     │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │      STEP 4: EXTENDED ANALYSIS — test2_dataproc.py             │
-│  Dataproc Spark job                                             │
-│  • DiD regression (WLS, zone FE, clustered SE)                 │
-│  • Platform asymmetry (Uber vs Lyft)                           │
-│  • Fare passthrough analysis                                    │
-│  • Spatial spillover by distance band from CRZ                 │
-│  • Weather interaction regression                               │
-│  • Modal shift persistence / adoption curve                     │
-│  Output: CSV result tables + plots in GCS                       │
+│  • DiD, platform asymmetry, fare passthrough,                  │
+│    spatial spillover, weather interaction, persistence          │
+│  Output: CSV tables + 6 plots → GCS                            │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │          STEP 5: EXTENDED VIZ — viz2_dataproc.py               │
-│  Dataproc Spark job                                             │
-│  • Fixed scatter, small multiples, diverging bar charts         │
-│  Output: PNG plots in gs://.../output/plots/                    │
+│  • Fixed scatter, small multiples, diverging bar                │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │         STEP 6: SNOWFLAKE LOAD — load_snowflake task           │
-│  Airflow PythonOperator (runs on airflow-vm)                   │
-│  • Truncates all 4 Snowflake tables                            │
-│  • COPY INTO from GCS stage via Parquet file format            │
-│  • Loads: fact_hourly_mobility, hvfhv_agg_full,                │
-│           mta_agg_full, noaa_clean                             │
+│  • TRUNCATE + COPY INTO all 4 tables from GCS stage            │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│              SNOWFLAKE — Serving Layer                          │
-│  Database: nyc_mobility | Schema: analytics                     │
-│  • 4 base tables + 7 analytical views                          │
-│  • GCS storage integration for direct parquet loading          │
+│              SNOWFLAKE — nyc_mobility.analytics                 │
+│  4 base tables + 7 analytical views                            │
 └──────────────────────────┬──────────────────────────────────────┘
-                           │
                            ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│              TABLEAU PUBLIC — Client Layer                      │
-│  Interactive dashboard with filters, drill-down, pivots        │
-│  Connected via Snowflake extract (not live connection)         │
+│              TABLEAU PUBLIC — Interactive Dashboard             │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-During development, we explored building a custom React frontend and a Streamlit dashboard as alternative client layers. Both approaches were deprioritized in favor of Tableau due to: (1) Tableau's native Snowflake connector eliminating custom data fetch code, (2) built-in slice/dice and drill-down capabilities matching the course requirements without additional development, and (3) Tableau Public providing a shareable hosted URL without requiring a running server. The Streamlit and React prototypes are not included in this repository as they were not taken to production.
-
 **Infrastructure:**
-- **Orchestration:** Apache Airflow 2.8.1 on GCE VM `airflow-vm` (e2-small, us-west1-b)
-- **Compute:** GCP Dataproc cluster `nyc-mobility-cluster` (e2-standard-2 × 3 nodes, us-west1-a)
-- **Storage:** GCS bucket `gs://msba405-nyc-mobility-data`
-- **Serving:** Snowflake (account: MTB23973, database: nyc_mobility, schema: analytics)
-- **Visualization:** Tableau Public
+
+| Component | Details |
+|---|---|
+| Orchestration | Apache Airflow 2.8.1, GCE VM `airflow-vm`, e2-small, us-west1-b, static IP 8.229.177.202 |
+| Compute | GCP Dataproc `nyc-mobility-cluster`, e2-standard-2 × 3 nodes, us-west1-a |
+| Storage | GCS `gs://msba405-nyc-mobility-data` |
+| Serving | Snowflake MTB23973, database `nyc_mobility`, schema `analytics` |
+| Visualization | Tableau Public |
 
 ---
 
 ## How to Run the Pipeline
 
-### Single Command (run this from any machine with gcloud CLI)
+Three options are provided. **Option 1 (SSH) is recommended** — it requires the least setup and runs the complete pipeline including Snowflake load in a single command. Options 2 and 3 are alternatives for users who want job-level output visibility or local execution.
 
+---
+
+### Prerequisites
+
+These steps are required regardless of which option you choose.
+
+---
+
+#### Step 1 — Install gcloud CLI
+
+**macOS:**
+```bash
+brew install --cask google-cloud-sdk
+```
+
+**Linux:**
+```bash
+curl https://sdk.cloud.google.com | bash
+exec -l $SHELL
+```
+
+**Windows:** Download installer from https://cloud.google.com/sdk/docs/install
+
+Verify:
+```bash
+gcloud --version
+```
+
+---
+
+#### Step 2 — Authenticate and configure gcloud
+
+```bash
+gcloud auth login
+gcloud config set project msba405-nyc-mobility
+```
+
+Sign in with the Google account that has been added as Owner on the `msba405-nyc-mobility` GCP project. This grants access to the Airflow VM, Dataproc cluster, and GCS bucket.
+
+Verify access:
+```bash
+gcloud storage ls gs://msba405-nyc-mobility-data/
+```
+
+You should see `raw/`, `processed/`, `scripts/`, `output/` listed.
+
+---
+
+#### Step 3 — Clone the repository
+
+```bash
+git clone https://github.com/Prof-Rosario-UCLA/team11.git
+cd team11
+```
+
+All subsequent commands assume you are in the `team11/` root directory.
+
+---
+
+#### Step 4 — Snowflake credentials (required for Options 2 and 3 only)
+
+Snowflake credentials have been shared with you privately. The account is `MTB23973.snowflakecomputing.com`. You do not need to create a new Snowflake account.
+
+**Install snowsql:**
+
+macOS:
+```bash
+brew install --cask snowflake-snowsql
+echo 'export PATH="/Applications/SnowSQL.app/Contents/MacOS:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+Linux:
+```bash
+curl -O https://sfc-repo.snowflakecomputing.com/snowsql/bootstrap/1.2/linux_x86_64/snowsql-1.2.32-linux_x86_64.bash
+bash snowsql-1.2.32-linux_x86_64.bash
+source ~/.profile
+```
+
+Verify:
+```bash
+snowsql --version
+```
+
+**Configure connection profile:**
+```bash
+mkdir -p ~/.snowsql
+```
+
+Open `~/.snowsql/config` in any text editor and add:
+```
+[connections.nyc_mobility]
+accountname = MTB23973
+username = YOUR_USERNAME
+password = YOUR_PASSWORD
+dbname = nyc_mobility
+schemaname = analytics
+warehousename = COMPUTE_WH
+```
+
+Replace `YOUR_USERNAME` and `YOUR_PASSWORD` with the credentials shared privately.
+
+Test:
+```bash
+snowsql -c nyc_mobility -q "SELECT CURRENT_USER(), CURRENT_DATABASE();"
+```
+
+Expected output: your username and `nyc_mobility`.
+
+---
+
+### Option 1: SSH Trigger (Recommended)
+
+**Requirements:** Prerequisites Steps 1–3 only. Snowflake is loaded automatically — no snowsql setup needed.
+
+This option SSH's into the Airflow VM and triggers the full 6-step pipeline as a single DAG run. The SSH session closes immediately after triggering and the pipeline runs unattended on GCP.
+
+**Run:**
 ```bash
 gcloud compute ssh kartikeya_mandhar511@airflow-vm \
   --zone=us-west1-b \
   --project=msba405-nyc-mobility \
-  --command="source ~/airflow_env/bin/activate && airflow webserver -D && airflow scheduler -D && sleep 10 && airflow dags trigger nyc_mobility_pipeline"
+  --command="source ~/airflow_env/bin/activate && \
+             airflow webserver -D && \
+             airflow scheduler -D && \
+             sleep 10 && \
+             airflow dags trigger nyc_mobility_pipeline"
 ```
 
-This command:
-1. SSH's into the Airflow VM on GCP
-2. Activates the Python virtual environment
-3. Starts the Airflow webserver (port 8080) as a daemon
-4. Starts the Airflow scheduler as a daemon
-5. Waits 10 seconds for the scheduler to initialize
-6. Triggers the full pipeline DAG
+**What this does step by step:**
+1. `gcloud compute ssh` — authenticates to the VM using your GCP credentials. No SSH key required.
+2. `source ~/airflow_env/bin/activate` — activates the Python virtualenv where Airflow 2.8.1 is installed.
+3. `airflow webserver -D` — starts the Airflow web UI as a background daemon on port 8080. If already running this is a no-op.
+4. `airflow scheduler -D` — starts the Airflow task scheduler as a background daemon.
+5. `sleep 10` — waits 10 seconds for the scheduler to initialize and register the DAG.
+6. `airflow dags trigger nyc_mobility_pipeline` — creates a manual DAG run. The SSH session closes and the pipeline runs on GCP without your machine.
 
-**Expected runtime:** ~25-30 minutes end to end.
+**Expected runtime:** 25–30 minutes.
 
-### Monitor Progress
+**Monitor progress:**
 
-**Airflow UI** (shows task status, logs, DAG graph):
+Airflow UI — real-time task status, logs, DAG graph:
 ```
 http://8.229.177.202:8080
 Login: admin / admin123
 ```
 
-**GCP Logs Explorer** (shows Dataproc job output):
+Dataproc Jobs console — individual Spark job progress:
+```
+https://console.cloud.google.com/dataproc/jobs?project=msba405-nyc-mobility
+```
+
+GCP Logs Explorer — full Spark output:
 ```
 https://console.cloud.google.com/logs/query?project=msba405-nyc-mobility
 ```
 
-### What Happens Automatically
+**Verify completion:**
+```bash
+snowsql -c nyc_mobility -q "
+SELECT 'fact_hourly_mobility' AS tbl, COUNT(*) AS rows FROM nyc_mobility.analytics.fact_hourly_mobility
+UNION ALL SELECT 'hvfhv_agg_full',   COUNT(*) FROM nyc_mobility.analytics.hvfhv_agg_full
+UNION ALL SELECT 'mta_agg_full',     COUNT(*) FROM nyc_mobility.analytics.mta_agg_full
+UNION ALL SELECT 'noaa_clean',       COUNT(*) FROM nyc_mobility.analytics.noaa_clean;"
+```
 
-Once triggered, the pipeline runs all 6 steps without any manual intervention. If any step fails, the rollback task automatically fires and:
-- Deletes all processed parquets from `gs://msba405-nyc-mobility-data/processed/`
-- Deletes all output plots/tables from `gs://msba405-nyc-mobility-data/output/`
-- Truncates all 4 Snowflake tables back to empty
+Expected:
+```
+fact_hourly_mobility  4692159
+hvfhv_agg_full        4692159
+mta_agg_full          1764699
+noaa_clean            11544
+```
 
-This guarantees atomicity — the pipeline either completes fully or leaves the system in a clean empty state. There is no partial state possible.
+**What happens on failure:**
 
-### Infrastructure Status
+If any step fails, the `rollback` task fires automatically (`TriggerRule.ONE_FAILED`) and:
+- Deletes `gs://msba405-nyc-mobility-data/processed/`
+- Deletes `gs://msba405-nyc-mobility-data/output/`
+- Truncates all 4 Snowflake tables to empty
 
-The following infrastructure is live and will remain up through the grading period:
-- GCE VM `airflow-vm` (static IP: 8.229.177.202)
-- GCS bucket with all raw data pre-loaded
-- Dataproc cluster `nyc-mobility-cluster`
-- Snowflake account with all tables and views
+Raw data in `gs://.../raw/` is never touched. Re-trigger the DAG to restart from scratch.
 
-**You do not need to provision anything.** Just run the command above.
+---
+
+### Option 2: Spark-Submit from Local Machine
+
+**Requirements:** Prerequisites Steps 1–4 (gcloud + snowsql configured).
+
+This option submits each PySpark script directly to the Dataproc cluster from your local machine, bypassing Airflow. The scripts are already uploaded to GCS — no local Python environment required for the Spark jobs.
+
+The Dataproc cluster `nyc-mobility-cluster` is already running. The `--properties` flags override Dataproc's default memory allocation to prevent OOM on the master node.
+
+**Step 1 — Run all 5 Spark jobs:**
+
+Paste the full chain. `&&` ensures each job only starts after the previous one completes successfully — if any job fails the chain stops:
+
+```bash
+gcloud dataproc jobs submit pyspark \
+  gs://msba405-nyc-mobility-data/scripts/test_dataproc.py \
+  --cluster=nyc-mobility-cluster \
+  --region=us-west1 \
+  --project=msba405-nyc-mobility \
+  --properties="spark.executor.memory=4g,spark.driver.memory=4g,spark.executor.cores=2,spark.sql.shuffle.partitions=32" && \
+gcloud dataproc jobs submit pyspark \
+  gs://msba405-nyc-mobility-data/scripts/build_fact.py \
+  --cluster=nyc-mobility-cluster \
+  --region=us-west1 \
+  --project=msba405-nyc-mobility \
+  --properties="spark.executor.memory=4g,spark.driver.memory=4g,spark.executor.cores=2,spark.sql.shuffle.partitions=32" && \
+gcloud dataproc jobs submit pyspark \
+  gs://msba405-nyc-mobility-data/scripts/viz_dataproc.py \
+  --cluster=nyc-mobility-cluster \
+  --region=us-west1 \
+  --project=msba405-nyc-mobility \
+  --properties="spark.executor.memory=4g,spark.driver.memory=4g,spark.executor.cores=2,spark.sql.shuffle.partitions=32" && \
+gcloud dataproc jobs submit pyspark \
+  gs://msba405-nyc-mobility-data/scripts/test2_dataproc.py \
+  --cluster=nyc-mobility-cluster \
+  --region=us-west1 \
+  --project=msba405-nyc-mobility \
+  --properties="spark.executor.memory=4g,spark.driver.memory=4g,spark.executor.cores=2,spark.sql.shuffle.partitions=32" && \
+gcloud dataproc jobs submit pyspark \
+  gs://msba405-nyc-mobility-data/scripts/viz2_dataproc.py \
+  --cluster=nyc-mobility-cluster \
+  --region=us-west1 \
+  --project=msba405-nyc-mobility \
+  --properties="spark.executor.memory=4g,spark.driver.memory=4g,spark.executor.cores=2,spark.sql.shuffle.partitions=32"
+```
+
+Each job streams logs to your terminal. You will see Spark output and a `Job finished successfully` message before the next job starts. Total expected runtime: 25–30 minutes.
+
+Monitor job status:
+```
+https://console.cloud.google.com/dataproc/jobs?project=msba405-nyc-mobility
+```
+
+**Step 2 — Load Snowflake:**
+
+After all 5 jobs complete successfully:
+```bash
+snowsql -c nyc_mobility -f snowflake/setup.sql && \
+snowsql -c nyc_mobility -f snowflake/schema.sql && \
+snowsql -c nyc_mobility -f snowflake/views.sql
+```
+
+- `setup.sql` — creates database, schema, warehouse, GCS storage integration. Safe to re-run (`CREATE OR REPLACE`).
+- `schema.sql` — creates all 4 tables and runs `COPY INTO` from `gs://.../processed/`.
+- `views.sql` — creates all 7 analytical views used by Tableau.
+
+**Step 3 — Verify:**
+```bash
+snowsql -c nyc_mobility -q "
+SELECT 'fact_hourly_mobility' AS tbl, COUNT(*) AS rows FROM nyc_mobility.analytics.fact_hourly_mobility
+UNION ALL SELECT 'hvfhv_agg_full',   COUNT(*) FROM nyc_mobility.analytics.hvfhv_agg_full
+UNION ALL SELECT 'mta_agg_full',     COUNT(*) FROM nyc_mobility.analytics.mta_agg_full
+UNION ALL SELECT 'noaa_clean',       COUNT(*) FROM nyc_mobility.analytics.noaa_clean;"
+```
+
+**Note on failure:** No automatic rollback in this option. If a Spark job fails, re-run from that step. If Snowflake ends up in a partial state, re-run the SSH trigger (Option 1) to restore production state.
+
+---
+
+### Option 3: Full Local Run
+
+**Requirements:** Prerequisites Steps 1–4, plus the additional prerequisites below.
+
+This option runs all Spark jobs locally on your machine using `SparkSession.master("local[*]")`. No Dataproc required. Processed data is uploaded to a separate GCS folder (`processed_local/`) and loaded into the same Snowflake tables.
+
+**Expected runtime:** 1.5–3 hours depending on machine RAM.
+
+---
+
+#### Additional Prerequisites for Local Run
+
+**Java 11 or 17** — required by Spark, most commonly missing:
+
+macOS:
+```bash
+brew install openjdk@17
+echo 'export JAVA_HOME="/opt/homebrew/opt/openjdk@17"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+Linux:
+```bash
+sudo apt install openjdk-17-jdk
+```
+
+Verify:
+```bash
+java -version
+# Should show: openjdk version "17.x.x"
+```
+
+**Python dependencies:**
+```bash
+pip install -r requirements.txt
+```
+
+Installs: pyspark, geopandas, shapely, pyproj, statsmodels, scipy, pandas, numpy, matplotlib, seaborn.
+
+**Raw data:**
+```bash
+# Download from GCS (recommended — ~18GB, fastest option)
+gcloud storage cp -r gs://msba405-nyc-mobility-data/raw/ data/raw/
+
+# Or download from public sources — see data/sources.md for direct URLs
+```
+
+Verify:
+```bash
+ls data/raw/hvfhv/
+# Should list 16 parquet files: fhvhv_tripdata_2024-01.parquet ... fhvhv_tripdata_2025-08.parquet
+
+ls data/raw/mta/
+ls data/raw/noaa/
+ls data/raw/lookup/
+```
+
+---
+
+#### Running the Pipeline
+
+```bash
+chmod +x run_local.sh
+./run_local.sh
+```
+
+**What `run_local.sh` does in sequence:**
+
+| Step | Action | Output |
+|---|---|---|
+| Prerequisites | Checks Java, Python packages, snowsql, gcloud, raw data, scripts | Passes or exits with clear error message |
+| Setup | Creates output directories | `data/processed_local/`, `data/output_local/plots/`, `data/output_local/tables/` |
+| 1/6 | `local/test.py` — ETL | `data/processed_local/hvfhv_agg_full`, `mta_agg_full`, `noaa_clean` |
+| 2/6 | `local/build_fact.py` — fact table | `data/processed_local/fact_hourly_mobility` |
+| 3/6 | `local/viz.py` — 8 descriptive plots | `data/output_local/plots/01-08_*.png` |
+| 4/6 | `local/test2.py` — 6 statistical analyses | `data/output_local/plots/09-14_*.png`, `data/output_local/tables/*.csv` |
+| 5/6 | `local/viz2.py` — 3 extended plots | `data/output_local/plots/` |
+| 6/6 | Upload to GCS | `gs://msba405-nyc-mobility-data/processed_local/` |
+| 6/6 | `snowflake/setup.sql` | Snowflake database, schema, warehouse, storage integration |
+| 6/6 | `snowflake/schema_local.sql` | Tables created and loaded from `processed_local/` GCS stage |
+| 6/6 | `snowflake/views.sql` | 7 analytical views |
+
+**On failure:** Script automatically deletes `data/processed_local/` and `data/output_local/` and exits with the failed step name. `data/raw/` is never touched. Re-run `./run_local.sh` to restart from scratch.
+
+**Verify completion:**
+```bash
+snowsql -c nyc_mobility -q "
+SELECT 'fact_hourly_mobility' AS tbl, COUNT(*) AS rows FROM nyc_mobility.analytics.fact_hourly_mobility
+UNION ALL SELECT 'hvfhv_agg_full',   COUNT(*) FROM nyc_mobility.analytics.hvfhv_agg_full
+UNION ALL SELECT 'mta_agg_full',     COUNT(*) FROM nyc_mobility.analytics.mta_agg_full
+UNION ALL SELECT 'noaa_clean',       COUNT(*) FROM nyc_mobility.analytics.noaa_clean;"
+```
+
+**Note on local vs production scripts:** The `local/` scripts are logically identical to `scripts/` — same fixes, same parameters, same analytical results. Differences are only in file paths (`data/processed_local/` instead of GCS), `master("local[*]")`, and reduced shuffle partitions (16 vs 64). Do not use `local_analyses/` — those are pre-fix development files containing 4 known bugs. See [File Descriptions](#file-descriptions).
+
+---
+
+## Repository Structure
+
+```
+team11/
+├── dags/
+│   └── nyc_mobility_pipeline.py     ← Airflow DAG
+├── scripts/                          ← Production PySpark (runs on Dataproc)
+│   ├── test_dataproc.py
+│   ├── build_fact.py
+│   ├── viz_dataproc.py
+│   ├── test2_dataproc.py
+│   ├── viz2_dataproc.py
+│   ├── verify.py
+│   └── install_deps.sh
+├── local/                            ← Local versions (same logic, local I/O)
+│   ├── test.py
+│   ├── build_fact.py
+│   ├── viz.py
+│   ├── test2.py
+│   ├── viz2.py
+│   └── verify.py
+├── local_analyses/                   ← Original dev files (pre-fix, do not use)
+│   ├── test.py
+│   ├── test2.py
+│   ├── viz.py
+│   └── viz2.py
+├── snowflake/
+│   ├── setup.sql
+│   ├── schema.sql
+│   ├── schema_local.sql
+│   ├── views.sql
+│   ├── health_check.sql
+│   └── passthrough_analysis.sql
+├── setup/
+│   └── gcp_setup.sh
+├── data/
+│   └── sources.md
+├── run_local.sh
+├── requirements.txt
+├── README.md
+└── TECHNICAL_NOTES.md
+```
 
 ---
 
 ## File Descriptions
 
-### `dags/nyc_mobility_pipeline.py` — Airflow DAG
+> For full technical detail on design decisions within each script, see [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md).
 
-The orchestration file that defines the full pipeline as a directed acyclic graph. Contains:
-- `make_pyspark_job(script_path)` — helper that constructs the Dataproc job specification for each PySpark script
-- `rollback()` — Python function that deletes GCS processed data and truncates Snowflake tables on any failure
-- `load_snowflake()` — Python function that connects to Snowflake via snowsql and runs COPY INTO for all 4 tables
-- Task dependency chain: `etl >> build_fact >> viz >> extended >> viz2 >> snowflake`
-- Rollback task with `TriggerRule.ONE_FAILED` — fires if any upstream task fails
+**`dags/nyc_mobility_pipeline.py`** — Airflow DAG. 6-task pipeline, `schedule=None` (manual trigger only). Uses `DataprocSubmitJobOperator` for Spark tasks, `PythonOperator` for Snowflake load and rollback. Rollback fires on `TriggerRule.ONE_FAILED`.
 
----
+**`scripts/test_dataproc.py`** — ETL pipeline. MTA crosswalk via GeoPandas spatial join. 16 HVFHV monthly parquets → hourly zone aggregations. MTA ridership processing. NOAA weather cleaning and averaging. Outputs `hvfhv_agg_full`, `mta_agg_full`, `noaa_clean` to GCS.
 
-### `scripts/test_dataproc.py` — ETL Pipeline (Steps 1-4 of data processing)
+**`scripts/build_fact.py`** — Fact table builder. Joins 3 processed parquets into `fact_hourly_mobility` (4,692,159 rows). Derives `modal_shift_index`, `mobility_gap_flag`, `platform_take_rate`, `demand_elasticity`.
 
-The heaviest script in the pipeline. Runs on Dataproc and processes all raw data into clean aggregated parquets.
+**`scripts/viz_dataproc.py`** — Generates 8 descriptive plots from fact table. Reads from and writes to GCS.
 
-**Step 1 — MTA Station-to-Zone Crosswalk:**
-Downloads the NYC taxi zone shapefile from GCS to the cluster's local `/tmp`. Reads the full MTA CSV and deduplicates to get unique station coordinates. Uses GeoPandas `sjoin` with `predicate="within"` to spatially match each subway station (lat/lng point) to the taxi zone polygon it falls inside. This crosswalk table maps `station_complex_id` to `LocationID` — enabling subway ridership to be joined to ride-hail data by zone.
+**`scripts/test2_dataproc.py`** — 6 statistical analyses: DiD (WLS, zone FE, clustered SE), platform asymmetry, fare passthrough, spatial spillover by distance band, weather interaction regression, adoption curve fitting.
 
-**Step 2 — HVFHV Processing (month by month):**
-Processes 16 monthly TLC parquet files (Jan-Aug 2024, Jan-Aug 2025 — capped at August both years for seasonal comparability). For each month:
-- Adds `cbd_congestion_fee = null` for 2024 files (column didn't exist before pricing)
-- Selects only the 10 needed columns (reduces shuffle overhead)
-- Derives temporal columns: `date`, `hour`, `month`, `year`, `day_of_week`
-- Assigns `pre_post_flag`: `post` if pickup >= Jan 5 2025, `pre` otherwise
-- Assigns `is_rush_hour`: hours 7-9 and 17-19 on weekdays only (day_of_week not 1=Sun or 7=Sat)
-- Assigns `in_crz`: `True` if pickup OR dropoff location is in the 68-zone CRZ list
-- Aggregates from individual trip rows to hourly zone summaries: trip count, avg fare, avg driver pay, avg trip miles, avg trip time, avg congestion surcharge, avg CBD fee, uber trip count (HV0003), lyft trip count (HV0005)
-- Writes each month's result to a separate GCS parquet, then unions all 16 into `hvfhv_agg_full`
+**`scripts/viz2_dataproc.py`** — Corrected versions of scatter (Plot 03), small multiples (Plot 04), diverging bar (Plot 05).
 
-**Step 3 — MTA Processing:**
-Reads MTA subway hourly ridership CSVs for 2024 and 2025. Filters to subway mode only. Caps 2024 at August for seasonal comparability. Joins to the crosswalk from Step 1 to assign a `LocationID` to each station. Aggregates to hourly zone totals: `subway_ridership`, `subway_transfers`, `station_count`. Writes `mta_agg_full`.
+**`scripts/verify.py`** — Runs 13 health check queries from `snowflake/health_check.sql` via snowsql.
 
-**Step 4 — NOAA Weather Processing:**
-Downloads 6 weather CSV files (JFK, LGA, Central Park × 2 years) from GCS. Caps both years at August. Parses precipitation (treating trace "T" as 0.001 inches), temperature, and wind speed. Averages across all three stations per hour to produce a single NYC-wide hourly weather signal. Derives boolean flags: `is_rainy` (precip > 0.1"), `is_snowy` (temp < 32°F), `is_hot` (temp > 85°F). Renames date/hour columns to `noaa_date`/`noaa_hour` before writing to avoid join key collision downstream. Writes `noaa_clean`.
+**`scripts/install_deps.sh`** — Dataproc init script. Installs geopandas, shapely, pyproj, statsmodels, scipy, seaborn on all cluster nodes at startup.
 
-**Known limitations documented in code:**
-- `in_crz` uses pickup OR dropoff — a trip starting in Brooklyn but ending in CRZ is classified as `in_crz=True` even though pickup is outside. This may inflate CRZ trip counts relative to a pickup-only definition.
-- MTA crosswalk is built from the full 2024 MTA file — all unique stations are captured but coverage is limited to zones with subway stations (primarily Manhattan).
+**`local/`** — Local-path versions of the 5 production scripts. Identical logic. Differ only in file paths, `master("local[*]")`, and reduced shuffle partitions (16 vs 64). Used by `run_local.sh`.
 
----
+**`local_analyses/`** — Original development files. Included per course requirements. **Do not use for reproducing results** — contains 4 known bugs: swapped Uber/Lyft license codes (`HV0005=uber` was incorrect), pickup-only `in_crz`, `PRE_MONTHS=12` (should be 8), no weekday filter on rush hour. The `local/` folder contains the corrected versions.
 
-### `scripts/build_fact.py` — Fact Table Builder
+**`snowflake/setup.sql`** — One-time setup. Database, schema, warehouse (X-Small, auto-suspend 60s), GCS storage integration, user permissions. After running, retrieve the GCS service account email via `DESC INTEGRATION gcs_int` and grant it Storage Object Admin on the GCS bucket in GCP IAM.
 
-Reads the three processed parquets and joins them into the central analytical table.
+**`snowflake/schema.sql`** — Creates 4 analytical tables and loads from `gs://.../processed/` via `@gcs_stage`. Used by Airflow and Option 2.
 
-**Join 1 — HVFHV to MTA:**
-Left join on `PULocationID = mta_LocationID AND date = mta_date AND hour = mta_hour AND year = mta_year AND month = mta_month`. Uses explicit column references to avoid ambiguity. MTA columns are pre-renamed with `mta_` prefix before joining. After join, drops the MTA key columns. Result: ~4.7M rows with ride-hail and subway data merged per zone-hour.
+**`snowflake/schema_local.sql`** — Identical to `schema.sql` but loads from `gs://.../processed_local/` via `@gcs_stage_local`. Used by Option 3 to keep local output separate from production.
 
-**Join 2 — Result to NOAA:**
-Left join on `date = noaa_date AND hour = noaa_hour`. All zones and hours get the same city-wide weather reading for that hour. Drops `noaa_date` and `noaa_hour` after join.
+**`snowflake/views.sql`** — 7 pre-aggregated views used by Tableau. All views exclude `avg_fare <= 0` rows.
 
-**Derived metrics computed after joins:**
-- `modal_shift_index` = `subway_ridership / trip_count` (only where both > 0). Measures subway riders per ride-hail trip per zone-hour.
-- `mobility_gap_flag` = `True` where `in_crz=True AND trip_count IS NOT NULL AND subway_ridership IS NULL`. Flags CRZ zones with ride-hail activity but no subway coverage.
-- `platform_take_rate` = `(avg_fare - avg_driver_pay) / avg_fare * 100`. Platform revenue share as a percentage of total fare.
-- `demand_elasticity` = `trip_count / avg_cbd_congestion_fee`. Only computed post-pricing where fee > 0.
+**`snowflake/health_check.sql`** — 13 data quality queries: row counts, date range, year/month coverage, CRZ flags, rush hour flags, Uber/Lyft sanity, CBD fee values, null counts, join integrity, fare sanity, modal shift sanity.
 
-**Why left joins:** Using inner joins would drop all non-Manhattan zones (no subway) and all hours with no NOAA reading (~20%). Left joins preserve all ride-hail records while leaving subway and weather columns null where data is unavailable.
+**`snowflake/passthrough_analysis.sql`** — 3 fare passthrough queries including a DiD-style cross-sectional estimate using non-CRZ zones as an inflation control group.
 
-**Output:** `fact_hourly_mobility` — 4,692,159 rows, 33 columns. Written to GCS as Snappy-compressed Parquet.
+**`setup/gcp_setup.sh`** — All GCP infrastructure setup commands with flag-level rationale. Credentials redacted.
 
----
+**`data/sources.md`** — Direct download links for all 4 datasets plus GCS upload commands and folder structure.
 
-### `scripts/viz_dataproc.py` — Descriptive Visualizations (8 plots)
+**`run_local.sh`** — Bash script for Option 3. Prerequisite checks, 5 Python scripts in sequence, GCS upload, Snowflake load. Atomic — rolls back on any failure.
 
-Reads `fact_hourly_mobility` from GCS and produces 8 exploratory plots saved back to GCS output folder. Uses matplotlib with a consistent style palette. All plots use GCS paths for both reading and writing via `gsutil cp`.
-
-- **Plot 01:** Monthly trip volume — CRZ vs non-CRZ line chart with Jan 5 reference line
-- **Plot 02:** CRZ zone % change — horizontal bar chart, each zone showing trip change pre vs post
-- **Plot 03:** Modal shift index over time — line chart showing subway/ride-hail ratio monthly
-- **Plot 04:** Weather effect — bar chart comparing dry vs rainy days, pre vs post
-- **Plot 05:** Avg fare pre vs post by borough — grouped bar chart
-- **Plot 06:** Subway ridership in CRZ zones — monthly line chart
-- **Plot 07:** Rush hour vs off-peak — grouped bar comparing both periods
-- **Plot 08:** Mobility gap — lollipop chart of top 20 zones with highest gap score
-
----
-
-### `scripts/test2_dataproc.py` — Extended Statistical Analysis (6 analyses)
-
-Reads `fact_hourly_mobility` and `hvfhv_agg_full` from GCS. Runs six statistical analyses using pandas + statsmodels on `.toPandas()` aggregations.
-
-**Analysis 1 — Difference-in-Differences:**
-Groups fact table to zone-month level. Adds `post` (year=2025), `treated` (in_crz), `log_trips` (log1p transform for percentage interpretation), `month_fe` and `zone_fe` fixed effects. Runs weighted WLS regression: `log_trips ~ post + post:treated + C(month_fe) + C(zone_fe)`, weighted by trip count, with clustered standard errors at the zone level. The `post:treated` interaction term is the DiD estimator — the differential change in CRZ zones relative to non-CRZ zones after pricing. Uses `np.expm1(coef) * 100` to convert log-scale coefficient to percentage effect.
-
-**Analysis 2 — Platform Asymmetry:**
-Aggregates `hvfhv_agg_full` by month and pre_post_flag for CRZ zones. Computes Uber and Lyft market shares from raw trip counts. Plots monthly share trends with Jan 5 reference line and pre/post take rate comparison.
-
-**Analysis 3 — Fare Passthrough:**
-Computes pre vs post average fares for CRZ zones. Calculates passthrough rate as `(post_fare - pre_fare) / 1.50 * 100`. Note: this is a naive estimate — a more rigorous cross-sectional estimate is in `snowflake/passthrough_analysis.sql`. The pie chart panel has been replaced with a methodology note explaining this limitation.
-
-**Analysis 4 — Spatial Spillover:**
-Downloads taxi zone shapefile to cluster. Reprojects to EPSG:32618 (meters). Computes distance from each non-CRZ zone centroid to the CRZ boundary polygon. Bins zones into distance bands: 0-500m, 500m-1km, 1-2km, 2-5km, >5km. Joins distance bands to fact table and computes average trip count change by band. The 500m-1km band showing the highest positive change is the displacement effect.
-
-**Analysis 5 — Weather Interaction:**
-Filters to CRZ zones with non-null precipitation. Runs OLS: `log_trips ~ post + rainy + post:rainy + rush + temp`. The `post:rainy` interaction tests whether rainy days amplified or dampened the pricing effect. HC3 robust standard errors.
-
-**Analysis 6 — Persistence / Modal Shift Adoption:**
-Fits logarithmic and square-root curves to the post-pricing monthly MSI values. Extrapolates forward 18 months. Identifies the plateau month where marginal MSI gain per month falls below 0.01.
-
----
-
-### `scripts/viz2_dataproc.py` — Extended Analysis Visualizations (fixed plots 3, 4, 5)
-
-Produces corrected versions of scatter, small multiples, and diverging bar charts that were updated after the initial viz run to fix outlier handling, normalization, and panel layout.
-
-- **Plot 03 fixed:** Scatter of ride-hail % change vs subway % change per CRZ zone, bubble size = pre-pricing trip volume. Quadrant labels show modal shift vs mobility desert zones.
-- **Plot 04 fixed:** 4-panel small multiples — overall hourly profile, rush vs off-peak, weekday vs weekend, hourly difference curve (post − pre).
-- **Plot 05 fixed:** Diverging bar with outlier capping at +20% and footnote explaining capped zones.
-
----
-
-### `scripts/build_fact.py` — (also documented above, standalone version)
-
-This is also the standalone fact table builder used when running `build_fact.py` as a separate Dataproc job in the Airflow DAG. It reads the three processed parquets from GCS (not local) and writes `fact_hourly_mobility` back to GCS.
-
----
-
-### `scripts/verify.py` — Snowflake Health Check Runner
-
-Utility script for running data quality checks against Snowflake after pipeline completion. Connects using snowsql and runs the 13 verification queries from `snowflake/health_check.sql`.
-
----
-
-### `scripts/install_deps.sh` — Dataproc Initialization Script
-
-Bash script run on every Dataproc cluster node at startup. Installs Python dependencies not available in the default Dataproc image: geopandas, shapely, pyproj, statsmodels, scipy, seaborn. Uses `pip install --break-system-packages` because Dataproc uses a system Python.
-
----
-
-### `snowflake/setup.sql` — One-Time Snowflake Account Setup
-
-Run once to initialize the Snowflake environment:
-- Creates database `nyc_mobility` and schema `analytics`
-- Creates warehouse `COMPUTE_WH` (X-Small, auto-suspend 60s, auto-resume)
-- Creates GCS storage integration `gcs_int` — after running, retrieve the service account email via `DESC INTEGRATION gcs_int` and grant it Storage Object Admin on the GCS bucket in GCP IAM
-- Creates users `forum_sanjanwala` and `shreyans_satpathy` with SELECT on all tables/views
-- Grants usage on warehouse, database, schema
-
----
-
-### `snowflake/schema.sql` — Table Definitions and Data Loading
-
-Defines all 5 Snowflake tables and loads data from GCS:
-- File format: `parquet_format` (Snappy compressed)
-- Stage: `gcs_stage` pointing to `gs://msba405-nyc-mobility-data/processed/`
-- Stage: `gcs_stage_lookup` pointing to `gs://msba405-nyc-mobility-data/raw/lookup/`
-- Tables: `fact_hourly_mobility` (4,692,159 rows), `hvfhv_agg_full` (4,692,159 rows), `mta_agg_full` (1,764,699 rows), `noaa_clean` (11,544 rows), `dim_zone` (265 rows)
-- `COPY INTO` statements with `MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE` and Snappy pattern matching
-
----
-
-### `snowflake/views.sql` — Tableau-Facing Analytical Views
-
-7 pre-aggregated views that Tableau connects to directly. All heavy computation is done at view definition time so dashboard interactions are instant.
-
-| View | Purpose | Key columns |
-|---|---|---|
-| `vw_trip_volume` | City-wide trip volume pre vs post | date, hour, pre_post_flag, in_crz, total_trips |
-| `vw_borough_summary` | Borough-level breakdown | date, hour, pre_post_flag, in_crz, Borough, total_trips, avg_fare, avg_msi |
-| `vw_platform_share` | Uber vs Lyft market share | date, pre_post_flag, in_crz, total_uber, total_lyft, uber_share_pct |
-| `vw_fare_analysis` | Fare breakdown by hour and distance | pre_post_flag, in_crz, hour, trip_miles_bucket, avg_fare, avg_base_fare_excl_fee, avg_fee |
-| `vw_hourly_heatmap` | Hour × day demand heatmap | hour, day_of_week, pre_post_flag, in_crz, avg_trips, avg_msi |
-| `vw_zone_detail` | Zone-level spatial detail | PULocationID, Borough, Zone, pre_post_flag, in_crz, total_trips, avg_msi |
-| `vw_passthrough_analysis` | Cross-sectional fare passthrough | in_crz, hour, trip_miles_bucket, avg_base_fare_excl_fee, avg_fee_collected |
-
-All fare views exclude rows where `avg_fare <= 0` (~26k rows with negative fares from TLC data quality issues). `vw_platform_share` uses `SUM(uber_trips) / NULLIF(SUM(uber_trips) + SUM(lyft_trips), 0)` — raw count ratio, not average of ratios.
-
----
-
-### `snowflake/health_check.sql` — Data Quality Verification
-
-13 queries to verify data integrity after every pipeline run. Checks: row counts, date range, year/month coverage (Jan-Aug only), CRZ flag distribution, rush hour flag correctness, Uber/Lyft share sanity, CBD fee values, null counts on all columns, dim_zone join integrity, hour range, trip count sanity, fare sanity, modal shift index sanity.
-
----
-
-### `snowflake/passthrough_analysis.sql` — Fare Passthrough Deep Dive
-
-3 progressively rigorous queries for analyzing who absorbed the $1.50 fee:
-- **Query 14:** Simple pre vs post base fare comparison by hour and distance
-- **Query 15:** DiD-style passthrough — CRZ vs non-CRZ base fare differential post-pricing, controlling for inflation via non-CRZ as control group. Key metric: `differential_base_fare_change = crz_base_fare_change - noncrz_base_fare_change`
-- **Query 16:** Consolidated single figure — weighted average passthrough rate, platform absorption distribution across 472 hour/distance buckets
-
----
-
-### `setup/gcp_setup.sh` — GCP Infrastructure Setup
-
-Documents all infrastructure setup commands including GCS bucket creation, Dataproc cluster creation, Airflow VM provisioning, static IP assignment, and firewall rules. Credentials are redacted — contact team for Snowflake account details.
-
----
-
-### `data/sources.md` — Dataset Download Links
-
-Direct links to all four raw datasets with download instructions, GCS folder structure, and file naming conventions.
-
----
-
-### `requirements.txt` — Python Dependencies
-
-All Python packages required to run the PySpark scripts locally or on Dataproc.
-
----
-
-### `local_analyses/` — Development and Debugging Files
-
-These files were used during local development and debugging before deploying to Dataproc. They use local file paths (`data/raw/`, `data/processed/`) instead of GCS paths, and represent earlier versions of the pipeline before all production fixes were applied. They are included per course requirements to show all code written.
-
-- `test.py` — Original local pipeline (pre-fixes: HV0005=uber label was swapped, PRE_MONTHS=12, pickup-only in_crz, includes Step 5 fact build inline)
-- `test2.py` — Local extended analysis with local file paths
-- `viz.py` — Local descriptive visualization with local paths
-- `viz2.py` — Local fixed visualization plots with local paths
-
-**These files are not used in production.** The production versions are in `scripts/`.
-
----
-
-## Airflow Orchestration — Deep Dive
-
-### DAG Structure
-
-```
-etl_pipeline
-     │
-     ▼
-build_fact_table
-     │
-     ▼
-descriptive_viz
-     │
-     ▼
-extended_analysis
-     │
-     ▼
-extended_viz
-     │
-     ▼
-load_snowflake
-     │
-     (any task fails)
-     ▼
-rollback  ←─── triggered by TriggerRule.ONE_FAILED
-```
-
-### How the Scheduler Works
-
-The DAG has `schedule=None` — it never runs automatically. It only runs when manually triggered via `airflow dags trigger nyc_mobility_pipeline`. This means no backfill, no catch-up runs, no unexpected executions. Each trigger creates exactly one DAG run that executes all 6 tasks in sequence.
-
-The Airflow scheduler (running as a daemon on the VM) monitors task states and submits each task to the SequentialExecutor once its upstream dependencies are complete. Since we use SequentialExecutor with SQLite (the default for single-node Airflow), tasks run one at a time — which is fine because each task is a remote Dataproc job, not a local process.
-
-### Dataproc Task Execution
-
-Tasks `etl_pipeline`, `build_fact_table`, `descriptive_viz`, `extended_analysis`, `extended_viz` all use `DataprocSubmitJobOperator`. Each operator:
-1. Submits a PySpark job to the Dataproc cluster via the GCP API
-2. Polls the Dataproc job status every 30 seconds
-3. Streams logs to Airflow
-4. Marks the task as SUCCESS or FAILED based on the Dataproc job exit code
-
-The Airflow VM itself does not run the Spark code — it only submits and monitors. All computation happens on the Dataproc cluster nodes.
-
-### Snowflake Load Task
-
-The `load_snowflake` task uses `PythonOperator` — it runs a Python function directly on the Airflow VM. The function calls `snowsql` (installed at `~/bin/snowsql`) via `subprocess.run()` with the `-c nyc_mobility` connection profile (configured in `~/.snowsql/config`). It runs a single SQL string that truncates all 4 tables and then runs COPY INTO for each one sequentially. If snowsql returns a non-zero exit code, the function raises an exception and Airflow marks the task as FAILED.
-
-### Atomicity and Rollback
-
-The `rollback` task has `TriggerRule.ONE_FAILED` — it fires whenever any task in the DAG fails, regardless of the states of other tasks. When it fires:
-
-1. `gsutil -m rm -rf gs://msba405-nyc-mobility-data/processed/` — deletes all processed parquets
-2. `gsutil -m rm -rf gs://msba405-nyc-mobility-data/output/` — deletes all plots and CSVs
-3. Runs TRUNCATE on all 4 Snowflake tables via snowsql
-
-This guarantees that a failed pipeline run leaves the system in a clean empty state. The next trigger starts fresh with no stale data.
-
-**What rollback does NOT touch:**
-- `gs://msba405-nyc-mobility-data/raw/` — raw data is immutable, never modified
-- Snowflake views, table schemas, and storage integration — structural objects are not affected
-
----
-
-## Spark Transformations — Deep Dive
-
-### CRZ Zone Definition
-
-The CRZ (Central Revenue Zone) is defined as a hardcoded list of 68 taxi zone LocationIDs corresponding to Manhattan south of 60th Street, matching TLC's official published zone-to-CRZ mapping. A trip is flagged `in_crz=True` if its `PULocationID` OR `DOLocationID` appears in this list. This captures trips entering or exiting the CRZ from either end.
-
-**Known limitation:** A trip starting in Brooklyn (pickup outside CRZ) with a dropoff in Midtown (inside CRZ) is classified `in_crz=True` even though the pickup is outside. This is consistent with how the fee is operationally applied — the fee triggers on CRZ entry/exit regardless of trip origin.
-
-### Pre/Post Flag Assignment
-
-```python
-F.when(F.col("pickup_datetime") >= F.lit("2025-01-05"), "post").otherwise("pre")
-```
-
-Jan 5, 2025 is the exact policy start date. All trips from that datetime forward are `post`. Note: January 1-4, 2025 are classified as `pre` — these 4 days are included in the pre-period correctly.
-
-### Rush Hour Definition
-
-```python
-F.col("hour").isin([7,8,9,17,18,19]) & ~F.col("day_of_week").isin([1, 7])
-```
-
-Rush hours are 7-9am and 5-7pm on weekdays only. `dayofweek()` in Spark returns 1=Sunday, 7=Saturday, so we exclude those. This corrects the naive hour-only definition that would incorrectly flag Saturday and Sunday morning as rush hour.
-
-### Seasonality Control
-
-Only January through August is processed for both 2024 and 2025:
-```python
-HVFHV_MONTHS = [(2024, m) for m in range(1, 9)] + [(2025, m) for m in range(1, 9)]
-```
-
-This ensures the pre and post comparison periods are calendrically identical — both cover the same 8 months of the year, eliminating seasonal confounding (e.g., holiday season December traffic would inflate the pre-period if 2024 ran through December).
-
-### Uber/Lyft Identification
-
-TLC HVFHV data identifies platforms via `hvfhs_license_num`:
-- `HV0003` = Uber
-- `HV0005` = Lyft
-
-```python
-F.sum((F.col("hvfhs_license_num") == "HV0003").cast(IntegerType())).alias("uber_trips"),
-F.sum((F.col("hvfhs_license_num") == "HV0005").cast(IntegerType())).alias("lyft_trips")
-```
-
-This counts trips per platform by casting the boolean match to integer (0/1) and summing.
-
-### Fact Table Join Strategy
-
-The MTA join is the most complex:
-```python
-fact = hvfhv_f.join(mta_f, on=[
-    hvfhv_f["PULocationID"] == mta_f["mta_LocationID"],
-    hvfhv_f["date"]  == mta_f["mta_date"],
-    hvfhv_f["hour"]  == mta_f["mta_hour"],
-    hvfhv_f["year"]  == mta_f["mta_year"],
-    hvfhv_f["month"] == mta_f["mta_month"],
-], how="left")
-```
-
-Explicit column references are used throughout to prevent Spark's AnalysisException on ambiguous column names. MTA columns are pre-renamed with `mta_` prefix before joining. After the join, only the MTA-prefixed duplicates are dropped — the HVFHV versions of date/hour/year/month are preserved.
+**`requirements.txt`** — All Python dependencies for local execution.
 
 ---
 
@@ -573,78 +606,85 @@ fact_hourly_mobility (4,692,159 rows)
     ├── mta_zone, mta_borough, subway_ridership, subway_transfers, station_count
     ├── precip_in, temp_f, wind_speed_mph, is_rainy, is_snowy, is_hot
     ├── modal_shift_index, mobility_gap_flag
-    ├── platform_take_rate, demand_elasticity
-    └── [nulls: subway_ridership ~1.85M, temp_f/precip_in ~945K — expected, see limitations]
+    └── platform_take_rate, demand_elasticity
 
 dim_zone (265 rows)
-    ├── LocationID (PK)
-    ├── Borough
-    ├── Zone
-    └── service_zone
+    └── LocationID, Borough, Zone, service_zone
 
-Supporting tables (audit/reproducibility, not used in Tableau):
-    hvfhv_agg_full  (4,692,159 rows) — ride-hail aggregation pre-join
-    mta_agg_full    (1,764,699 rows) — subway ridership pre-join
-    noaa_clean      (11,544 rows)    — hourly weather pre-join
+Supporting tables (not used in Tableau — for reproducibility):
+    hvfhv_agg_full  (4,692,159 rows)
+    mta_agg_full    (1,764,699 rows)
+    noaa_clean      (11,544 rows)
 ```
 
-### Null Explanation
+### Analytical Views
 
-- `subway_ridership` null (~1.85M rows): Only zones with MTA subway stations have ridership data. Non-Manhattan zones have no stations in the crosswalk — their subway fields are null by design.
-- `temp_f` / `precip_in` null (~945K rows): NOAA data has gaps — approximately 20% of hours have no reading from any of the three weather stations.
-- Both are expected and documented. All other columns have zero nulls.
+| View | Purpose |
+|---|---|
+| `vw_trip_volume` | City-wide trip volume pre vs post |
+| `vw_borough_summary` | Borough-level breakdown with modal shift |
+| `vw_platform_share` | Uber vs Lyft market share over time |
+| `vw_fare_analysis` | Fare breakdown by hour and distance bucket |
+| `vw_hourly_heatmap` | Hour × day demand heatmap |
+| `vw_zone_detail` | Zone-level spatial detail |
+| `vw_passthrough_analysis` | Cross-sectional fare passthrough |
+
+### Expected Nulls
+
+- `subway_ridership` null (~1.85M rows): Non-Manhattan zones have no subway stations — null by design, not a data error.
+- `temp_f` / `precip_in` null (~945K rows): ~20% of hours have no NOAA reading from any station.
+- All other columns: zero nulls.
 
 ---
 
 ## Tableau Dashboard
 
-**Dashboard Link:** [PLACEHOLDER — link to be added upon Tableau Public publish]
+**[TABLEAU LINK — TO BE ADDED]**
 
-Three dashboards:
-1. **Demand Impact** — City-wide trip volume pre vs post, modal shift index over time
-2. **Economic Impact** — Fare passthrough, Uber vs Lyft share, platform take rate
-3. **Spatial Analysis** — Borough map, zone-level spillover
-
-All dashboards use Snowflake extract (not live connection) for instant rendering.
+Three dashboards connected via Snowflake extract (not live — instant rendering):
+1. **Demand Impact** — Trip volume pre vs post, modal shift index over time
+2. **Economic Impact** — Fare passthrough, platform take rate, Uber vs Lyft share
+3. **Spatial Analysis** — Borough map, zone-level spillover, mobility gap
 
 ---
 
 ## Data Sources
 
-| Dataset | Source | Format | Date Range | Size |
-|---|---|---|---|---|
-| TLC HVFHV Trip Records | NYC TLC / AWS Open Data | Parquet | Jan 2024 – Aug 2025 | ~18GB |
-| MTA Hourly Ridership | MTA Open Data Portal | CSV | Jan 2024 – Aug 2025 | ~500MB |
-| NOAA Weather | NOAA ISD | CSV | Jan 2024 – Aug 2025 | ~50MB |
-| NYC Taxi Zone Lookup | NYC TLC | CSV + Shapefile | Static | <5MB |
+Full download links and GCS upload instructions: `data/sources.md`
 
-**Download links:** See `data/sources.md`
+| Dataset | Source | Format | Size | Date Range |
+|---|---|---|---|---|
+| TLC HVFHV Trip Records | NYC TLC / AWS Open Data | Parquet | ~18GB | Jan 2024 – Aug 2025 |
+| MTA Hourly Ridership | MTA Open Data Portal | CSV | ~500MB | Jan 2024 – Aug 2025 |
+| NOAA Weather | NOAA ISD | CSV | ~50MB | Jan 2024 – Aug 2025 |
+| NYC Taxi Zone Lookup | NYC TLC | CSV + Shapefile | <5MB | Static |
+
+**Download from GCS (recommended — all data pre-staged):**
+```bash
+gcloud storage cp -r gs://msba405-nyc-mobility-data/raw/ data/raw/
+```
+
+**Or download from public sources** — see `data/sources.md` for direct URLs and file naming conventions.
 
 ---
 
 ## Known Limitations
 
-1. **in_crz definition:** Using pickup OR dropoff may inflate CRZ trip counts. A pickup-only definition is more conservative but misses trips entering the CRZ from outside. The DiD result is sensitive to this choice (-50.2% vs -4.24%).
-
-2. **Passthrough calculation:** The naive pre/post fare comparison in `test2_dataproc.py` picks up inflation and trip mix changes as passthrough. The rigorous cross-sectional estimate in `snowflake/passthrough_analysis.sql` uses non-CRZ zones as an inflation control group.
-
-3. **Parallel trends assumption:** The DiD assumes CRZ and non-CRZ zones would have trended identically absent the policy. Unobserved factors (remote work concentration in Midtown, tourism shifts) could bias the estimate.
-
-4. **MTA station coverage:** Only zones with subway stations have `subway_ridership` and `modal_shift_index` populated. Non-Manhattan zones have these fields null, limiting modal shift analysis to Manhattan-heavy results.
-
-5. **Negative fares:** ~26,000 rows have `avg_fare < 0` from TLC data quality issues (refunds, cancellations). Excluded from all fare analysis views.
-
-6. **Control group:** Non-CRZ zones include outer borough zones (Staten Island, Far Rockaway) that may be poor counterfactuals for Midtown Manhattan. Border zones would be a more defensible control group.
+1. **in_crz definition:** Pickup OR dropoff inflates CRZ trip counts. DiD result is sensitive to this choice (-50.2% vs -4.24%). See TECHNICAL_NOTES.md for full discussion.
+2. **Passthrough calculation:** Naive pre/post fare comparison picks up inflation and trip mix changes. Rigorous estimate in `snowflake/passthrough_analysis.sql`.
+3. **Parallel trends assumption:** DiD assumes CRZ and non-CRZ zones would have trended identically absent the policy.
+4. **MTA station coverage:** Only Manhattan zones have `subway_ridership` populated — limits modal shift analysis geographically.
+5. **Negative fares:** ~26,000 rows with `avg_fare < 0` from TLC data quality issues are excluded from all fare views.
+6. **Control group:** Non-CRZ zones include outer borough zones that may be poor counterfactuals for Midtown Manhattan.
 
 ---
 
 ## Future Scope
 
-1. **Pickup-only in_crz** — rerun with `PULocationID.isin(CRZ_ZONES)` only to produce a conservative DiD estimate
-2. **Formal pre-trend test** — placebo DiD on 2024 data only with fake cutoff at May 2024
-3. **Border zone control group** — restrict DiD control to zones adjacent to CRZ boundary
-4. **Trip-level regression** — analyze raw trip-level data for passthrough, controlling for trip distance and time
-5. **Staggered adoption design** — Callaway-Sant'Anna estimator if TLC releases zone-level fee start dates
-6. **Prefect orchestration** — replace Airflow/SQLite with Prefect for more reliable scheduling
-7. **Incremental pipeline** — monthly updates as new TLC data is released rather than full reprocessing
-
+1. Pickup-only `in_crz` rerun for conservative DiD bound
+2. Formal pre-trend test — placebo DiD on 2024 data with fake May 2024 cutoff
+3. Border zone control group — restrict DiD control to zones adjacent to CRZ
+4. Trip-level regression for passthrough controlling for distance and time
+5. Callaway-Sant'Anna staggered adoption estimator
+6. Prefect orchestration replacing Airflow/SQLite
+7. Incremental monthly pipeline as new TLC data is released

@@ -7,3 +7,6 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+data/raw/
+data/processed_local/
+data/output_local/

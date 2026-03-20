@@ -43,6 +43,11 @@ CREATE USER IF NOT EXISTS forum_sanjanwala
   DEFAULT_ROLE = PUBLIC
   MUST_CHANGE_PASSWORD = FALSE;
 
+CREATE OR REPLACE STAGE gcs_stage_local
+  URL = 'gcs://msba405-nyc-mobility-data/processed_local/'
+  STORAGE_INTEGRATION = gcs_int
+  FILE_FORMAT = parquet_format;
+
 GRANT SELECT ON ALL TABLES IN SCHEMA nyc_mobility.analytics TO USER forum_sanjanwala;
 GRANT SELECT ON ALL VIEWS  IN SCHEMA nyc_mobility.analytics TO USER forum_sanjanwala;
 GRANT USAGE ON WAREHOUSE COMPUTE_WH TO USER forum_sanjanwala;
