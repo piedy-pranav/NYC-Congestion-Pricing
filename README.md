@@ -59,6 +59,16 @@ The pipeline ingests TLC HVFHV trip records, MTA subway ridership, and NOAA weat
 
 ---
 
+## Tableau Dashboards
+
+Two dashboards connected via Snowflake extract (not live — instant rendering):
+
+1. **[Government Overview](https://public.tableau.com/app/profile/jacinta.escaffi/viz/NYC_Congestion_Pricing_Government_Overview/GovernmentSummary)** — City-wide trip volume pre vs post, modal shift index in a borough map, zone-level CRZ impact scatter.
+
+2. **[Platform Overview](https://public.tableau.com/app/profile/jacinta.escaffi/viz/NYC_Congestion_Pricing_Platform_Overview/PlatformSummary)** — Fare passthrough, Uber vs Lyft share, average trips per day, city-wide trip volume.
+
+---
+
 ## Pipeline Architecture
 
 ```
@@ -595,16 +605,6 @@ noaa_clean (11,544 rows)
 - `subway_ridership` null (~1.85M rows): Non-Manhattan zones have no subway stations — null by design.
 - `temp_f` / `precip_in` null (~945K rows): ~20% of hours have no NOAA reading.
 - All other columns: zero nulls.
-
----
-
-## Tableau Dashboards
-
-Two dashboards connected via Snowflake extract (not live — instant rendering):
-
-1. **[Government Overview](https://public.tableau.com/app/profile/jacinta.escaffi/viz/NYC_Congestion_Pricing_Government_Overview/GovernmentSummary)** — City-wide trip volume pre vs post, modal shift index in a borough map, zone-level CRZ impact scatter.
-
-2. **[Platform Overview](https://public.tableau.com/app/profile/jacinta.escaffi/viz/NYC_Congestion_Pricing_Platform_Overview/PlatformSummary)** — Fare passthrough, Uber vs Lyft share, average trips per day, city-wide trip volume.
 
 ---
 
